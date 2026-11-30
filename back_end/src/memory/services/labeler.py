@@ -15,6 +15,10 @@ import logging
 import re
 from dataclasses import dataclass, field
 
+#: 这个模块原本只用 `logging`（压 jieba 的日志级别），没有自己的 logger。
+#: spec 057 的 `bootstrap_dictionary` 要记「灌了多少词」，所以补一个。
+logger = logging.getLogger("memory.labeler")
+
 from memory.models.event_card import (
     ALIAS_EXACT,
     ALIAS_UNCERTAIN,
@@ -1179,6 +1183,128 @@ def load_entity_dictionary(
         jieba.add_word(name, freq=100_000, tag=tag)
         added += 1
     return added
+
+
+#: 高频名下仍可能被 `classify_identity_name` 判成 placeholder 的，
+#: 用频次豁免。**频次比字符多样性更能证明「这是个真名字」**：
+#: `kk` 只有一种字母（被判 placeholder），但它在群里出现 193 次。
+PLACEHOLDER_OVERRIDE_MIN_FREQ = 10
+
+
+def _split_persons_entities(
+    names: dict[str, int] | list[str],
+) -> tuple[list[str], list[str]]:
+    """把名字分成「人」和「非人」，供 `load_entity_dictionary` 标 nr / nz。
+
+    Args:
+        names: 名字列表，或 `{名字: 频次}`。带频次时启用 placeholder 豁免。
+
+    ## 为什么必须分流
+
+    实测三组对照（`乌角鲨在群里发了图片` 等 6 条）：
+
+    | 灌入方式 | person | other |
+    |---|---|---|
+    | 不灌 | 4 | 0 |
+    | **全标 nz** | **0** | 7 |
+    | 按分类标 nr/nz | **6** | 1 |
+
+    「全标 nz」比不灌更差 —— `nz` 明确告诉抽取器「这不是人名」。
+    所以「已知的人」必须标 `nr`。
+    """
+    from memory.services.identity import KIND_PERSON, classify_identity_name
+
+    freq: dict[str, int] = names if isinstance(names, dict) else {}
+    items: list[tuple[str, int]] = (
+        list(freq.items()) if freq
+        else [(str(n), 0) for n in (names or ())]  # type: ignore[union-attr]
+    )
+
+    persons: list[str] = []
+    others: list[str] = []
+    for raw, count in items:
+        name = _strip_leading_conj((raw or "").strip())
+        if not name:
+            continue
+        kind, _ = classify_identity_name(name)
+        if kind == KIND_PERSON:
+            persons.append(name)
+        elif kind == "placeholder" and count >= PLACEHOLDER_OVERRIDE_MIN_FREQ:
+            # 频次够高 → 当成人（`kk` 这种单字母重复的昵称）
+            persons.append(name)
+        else:
+            others.append(name)
+    return persons, others
+
+
+def bootstrap_dictionary(
+    namespace: str,
+    settings: Any,
+    *,
+    extra_namespaces: Any = (),
+) -> dict[str, Any]:
+    """从**记忆里已有的名字**引导分词词典（spec 057）。
+
+    ## 为什么需要它
+
+    `warm_up_dictionary()` 从**图**拉名字。但全新 namespace 的图是空的：
+
+        图空 → 拿不到名字 → 词典空 → 「乌角鲨」被切成 乌/角鲨
+             → 抽不出来 → 图更空                    ← 死锁
+
+    而 Weaviate 的卡上**已经有 `entity_names`**（上一轮抽取的产物）。
+    从那里拿名字就能打破死锁：有名字 → 词典能切对 → 抽得更准。
+
+    ## 为什么不直接用别的 namespace 的图
+
+    同一个人在不同域可能有不同叫法，而 `entity_names` 是这个域**实际
+    用词**的统计结果，更贴近语料。
+
+    Args:
+        namespace: 目标域。
+        settings: 配置。
+        extra_namespaces: 额外参与统计的域（例如同一个人的老库）。
+
+    Returns:
+        `{"names": 名字数, "persons": 人数, "others": 其它数, "added": 灌入数}`
+    """
+    if not _jieba_ready():
+        return {"names": 0, "persons": 0, "others": 0, "added": 0, "reason": "jieba 不可用"}
+
+    from memory.services.weaviate_store import WeaviateStore
+
+    freq: dict[str, int] = {}
+    store = WeaviateStore(settings)
+    try:
+        for ns in [namespace, *[n for n in (extra_namespaces or ()) if n and n != namespace]]:
+            try:
+                rows = store.list_all(ns)
+            except Exception as exc:  # noqa: BLE001 - 某个域读不到就算了
+                logger.debug("bootstrap: 读 %s 失败: %s", ns, exc)
+                continue
+            for r in rows:
+                for name in r.get("entity_names") or []:
+                    key = str(name or "").strip()
+                    if key:
+                        freq[key] = freq.get(key, 0) + 1
+    finally:
+        try:
+            store.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    if not freq:
+        return {"names": 0, "persons": 0, "others": 0, "added": 0,
+                "reason": "没有可用的 entity_names"}
+
+    persons, others = _split_persons_entities(freq)
+    added = load_entity_dictionary(persons=persons, entities=others)
+    logger.info(
+        "词典引导完成 | 域=%s 名字 %d（人 %d / 其它 %d） 新灌 %d",
+        namespace, len(freq), len(persons), len(others), added,
+    )
+    return {"names": len(freq), "persons": len(persons),
+            "others": len(others), "added": added}
 
 
 def reset_dictionary() -> None:

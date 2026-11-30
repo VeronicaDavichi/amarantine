@@ -819,15 +819,44 @@ def warm_up_dictionary(namespace: str, *, settings: Settings) -> int:
     """
     try:
         from memory.services.graph_outbox import list_known_names
-        from memory.services.labeler import load_entity_dictionary
 
         names = list_known_names(namespace, settings=settings)
     except Exception:  # noqa: BLE001 - 图不可用不该拦住启动
         logger.warning("warm-up 拉名字失败，只用静态词典", exc_info=True)
-        return 0
+        names = []
 
+    added = 0
+    # spec 057：**必须按分类标 nr/nz**。
+    #
+    # 原来走 `load_entity_dictionary(names=names)` —— 全标 `nz`（其他专名，
+    # 「不是人」）。实测这比不灌更差：灌了之后 `person` 从 4 掉到 0，
+    # 因为 `nz` 明确告诉抽取器「这不是人名」。
     try:
-        return load_entity_dictionary(names=names)
+        from memory.services.labeler import (
+            _split_persons_entities,
+            load_entity_dictionary,
+        )
+
+        persons, others = _split_persons_entities(list(names or []))
+        added = load_entity_dictionary(persons=persons, entities=others)
     except Exception:  # noqa: BLE001
         logger.warning("warm-up 灌词典失败（已忽略）", exc_info=True)
         return 0
+
+    # spec 057：图空（新 namespace）时从 Weaviate 的 entity_names 兜底引导。
+    # 不打这个补丁的话就是死锁：图空 → 没名字 → 切不对 → 图更空。
+    if not names:
+        try:
+            from memory.services.labeler import bootstrap_dictionary
+
+            got = bootstrap_dictionary(namespace, settings)
+            added += int(got.get("added") or 0)
+            if got.get("added"):
+                logger.info(
+                    "词典冷启动引导 | 名字 %d（人 %d） 新灌 %d",
+                    got.get("names", 0), got.get("persons", 0), got.get("added", 0),
+                )
+        except Exception:  # noqa: BLE001
+            logger.warning("词典冷启动引导失败（已忽略）", exc_info=True)
+
+    return added
