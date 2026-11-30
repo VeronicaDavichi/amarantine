@@ -135,6 +135,7 @@ def quote_id_for(
     session_id: str | None,
     ts: str | None,
     text: str,
+    identity_suffix: str | None = None,
 ) -> str:
     """给一条原始消息算稳定 id：`msg_` + sha256(...)[:16]。
 
@@ -143,6 +144,15 @@ def quote_id_for(
 
     稳定是幂等的基础：同一 turn 重复导入落到同一个 id，
     `INSERT OR IGNORE` 就天然去重，不需要额外的「已导入」判断。
+
+    Args:
+        identity_suffix: 额外的身份成分，**参与哈希但不进 `text`**（spec 056 修复）。
+            图片消息要传图片指纹 —— 否则 `text` 是视觉模型概括出来的，
+            而概括每次措辞不同 → id 每次都变 → **同一条消息反复入库**。
+
+            身份应该由「输入是什么」决定（用户原话 + 图片指纹），
+            而不是「我把它概括成了什么」。照片的 id 由照片本身算，
+            不由识别结果算。
     """
     canonical = "\x1f".join(
         [
@@ -151,6 +161,7 @@ def quote_id_for(
             session_id or "",
             (ts or "").strip(),
             text or "",
+            (identity_suffix or "").strip(),
         ]
     )
     digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]

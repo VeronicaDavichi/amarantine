@@ -2451,10 +2451,35 @@ def create_app(
         if not final_text:
             raise HTTPException(status_code=400, detail="text 与 images 不能同时为空")
 
-        # 3) 一次写入（id 由最终文本决定，幂等）
+        # 3) 一次写入
+        #
+        # **`quote_id` 的哈希输入必须含图片指纹，不能只靠 `final_text`。**
+        #
+        # 踩过的坑：`final_text` 是视觉模型概括出来的，而它**每次措辞都不同**
+        # （实测同一张图两次得到「铁栏杆后，一名长发女子穿白上衣…」和
+        # 「一名长发女子站在铁栏杆后…」）。于是 text 变 → id 变 →
+        # 同一条消息重复入库，两次都 `created=True`。
+        #
+        # 身份应该由「输入是什么」（用户原话 + 图片指纹）决定，
+        # 而不是「我把它概括成了什么」。照片的 id 由照片本身算，
+        # 不由识别结果算。
+        _img_identity = "|".join(
+            f"{(i.hash or '').strip()}:{(i.ext or '').strip()}"
+            for i in (body.images or [])
+            if (i.hash or "").strip()
+        )
+        # **身份用「用户原话」，不是 `final_text`。**
+        #
+        # `final_text` 含视觉概括结果，而概括每次措辞不同 —— 拿它算哈希
+        # 等于把幂等建立在「模型输出稳定」上，那个假设不成立。
+        #
+        # 身份 = 输入（原话 + 图片指纹）；`final_text` 只决定「写进库的文本
+        # 长什么样」。纯图片消息时 `body.text` 为空，身份由图片指纹 +
+        # 时间 + 会话决定 —— 正确（同一张图同一时刻就是同一条）。
         qid = quote_id_for(
             namespace=ns, source=body.source, session_id=body.session_id,
-            ts=body.ts, text=final_text,
+            ts=body.ts, text=(body.text or "").strip(),
+            identity_suffix=_img_identity or None,
         )
         created = raw_store.put(
             namespace=ns, quote_id=qid, text=final_text, role=body.role,
