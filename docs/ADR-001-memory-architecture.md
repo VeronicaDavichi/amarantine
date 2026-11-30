@@ -255,9 +255,10 @@ query 里的「上次」「最近」「去年这时候」不解析成**绝对区
 | 配置 | 默认 | 说明 |
 |---|---|---|
 | `ARCHIVE_WINDOW_DAYS` | `180` | 半年窗口，可配 |
-| `RECALL_TOP_K_MIN` / `RECALL_TOP_K_MAX` | `3` / `30` | 动态条数夹取区间 |
+| `RECALL_TOP_K_MIN` / `RECALL_TOP_K_MAX` | `3` / **`120`** | 动态条数夹取区间。**30 已推翻**（spec 058）：人名查询目标集可上百张卡，配 `RECALL_CANDIDATES` 一起调后 recall 0.312→0.586，句子级 hit@10 0.967→1.000 |
+| `RECALL_CANDIDATES` | **`200`** | 每路候选数。**50 已推翻**（spec 058）：与 `TOP_K_MAX` 是串联闸门，只开一个无效 |
 | `RECALL_DROP_RATIO` | `0.6` | 相对最高分衰减阈值 |
-| `RECALL_GAP_RATIO` | `0.15` | 断崖检测的相邻落差阈值 |
+| `RECALL_GAP_RATIO` | **`0.35`** | 断崖检测的相邻落差阈值。**0.15 已推翻**（spec 054）：RRF 的 `1/(60+rank)` 形状使相邻降幅天然超 15%，几乎每次都触发截断，材料只剩 1–2 条。0.35 时 hit@5 +0.083（3 seed 平均），且 hit@1 不变 |
 | `CONTEXT_TOKEN_BUDGET` | `3000` | 上下文 token 预算（动态 K 主驱动） |
 | `RECALL_COUNT_MIN_SCORE` | `0.5` | 计入 `recall_count` 的最低分门槛 |
 | `RECALL_EMPTY_THRESHOLD` | `0.35` | 空结果判定：最终最高分低于此值即返回空并标记 |

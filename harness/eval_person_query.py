@@ -46,7 +46,7 @@ sys.path.insert(0, "/mnt/e/PycharmProjects/amarantine/back_end/src")
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="人名中心基准集（spec 057 配套）")
-    ap.add_argument("--namespace", default="qq-505456846-v2")
+    ap.add_argument("--namespace", default="qq-10000000001-v2")
     ap.add_argument("--min-cards", type=int, default=5,
                     help="只挑卡数 ≥ 此值的人（太少则 hit@k 没区分度）")
     ap.add_argument("--top", type=int, default=15, help="最多挑几个人")

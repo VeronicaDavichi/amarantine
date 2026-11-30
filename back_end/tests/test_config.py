@@ -13,7 +13,12 @@ def test_defaults_match_adr_d6() -> None:
     s = Settings()
     assert s.ARCHIVE_WINDOW_DAYS == 180
     assert s.RECALL_TOP_K_MIN == 3
-    assert s.RECALL_TOP_K_MAX == 30
+    # ADR D6 原文是 30 / 50。**已由实测推翻**，见 ADR 表格与 spec 058：
+    #   max_k 30 + candidates 50 → 人名查询 recall@k 0.312
+    #   max_k 120 + candidates 200 → 0.586，且句子级 hit@10 0.967→1.000
+    # 两者是串联闸门，只调一个几乎无效（只调 max_k 只到 0.343）。
+    assert s.RECALL_TOP_K_MAX == 120
+    assert s.RECALL_CANDIDATES == 200
     assert s.CONTEXT_TOKEN_BUDGET == 3000
     assert s.W_TIME_BASE == 0.7
     assert s.W_IMP_BASE == 0.8
