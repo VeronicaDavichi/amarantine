@@ -23,9 +23,11 @@ from dataclasses import dataclass, field
 from datetime import date
 
 #: 桶名（与 ADR 4.6/4.7 的返回结构一致）
-#: 关注度保护阈值（spec 053）：达到这个值就进 NEED_REVIEW，不自动清理。
-#: 比 `entity_attention.TIER_HIGH`（0.7）低 —— 只要明确表达了关注，
-#: 就该拦一下自动清理，不必等到「很在意」。
+#: 情感卷入阈值（spec 053）：达到这个值就进 NEED_REVIEW，不自动清理。
+#:
+#: **不分正负** —— 极度厌恶的东西也该留着（你会想知道「我为什么讨厌他」）。
+#: 比 `entity_attention.TIER_HIGH`（0.7）低 —— 只要明确表达了强烈情绪，
+#: 就该拦一下自动清理，不必等到「最强烈的」。
 PROTECT_ATTENTION = 0.5
 
 BUCKET_PROTECTED = "PROTECTED"
