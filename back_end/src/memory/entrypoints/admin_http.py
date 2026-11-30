@@ -592,6 +592,14 @@ class IngestRequest(BaseModel):
     #: 有了名册，`陈柏林` 不会被 jieba 切成 `陈` + `柏林`（后者的
     #: 「柏林」是德国首都，在词典里）。没有名册时行为与改动前一致。
     roster: list[str | dict[str, Any]] | None = None
+    #: 这一批的关注度 0–1（spec 053 补充）。
+    #:
+    #: **能真正影响摘要长度** —— ingest 在切分之前拿到它，直接决定详略档位，
+    #: 不用查关注度表。
+    #:
+    #: 优先级：请求传的 > 表里查到的 > 默认低档（brief）。
+    #: 不传就退回「查表」的老行为。
+    attention: float | None = None
 
 
 class AttentionItem(BaseModel):
@@ -652,6 +660,11 @@ class RealtimeRequest(BaseModel):
     images: list[RealtimeImage] = []
     #: 是否**跳过**视觉概括（默认 false = 按配置走）
     skip_caption: bool = False
+    #: 这条消息涉及实体的关注度 0–1（spec 053 补充）。
+    #:
+    #: 文本在这里已经定型，所以它**不改这条的摘要**（实时入口不切分），
+    #: 只写进关注度表，影响之后 ingest 的档位。
+    attention: float | None = None
 
 
 class RealtimeResponse(BaseModel):
@@ -2447,6 +2460,18 @@ def create_app(
             namespace=ns, quote_id=qid, text=final_text, role=body.role,
             source=body.source, ts=body.ts, session_id=body.session_id,
         )
+
+        # spec 053 补充：实时入口不切分，所以 attention 只能写表（影响之后）。
+        if body.attention is not None:
+            from memory.services.remember import _remember_attention
+
+            try:
+                _remember_attention(
+                    namespace=ns, summary=final_text,
+                    attention=float(body.attention), settings=cfg,
+                )
+            except Exception as exc:  # noqa: BLE001 - 增强项
+                logger.warning("realtime 写关注度失败（已忽略）: %s", exc)
         return RealtimeResponse(
             quote_id=qid,
             created=bool(created),
@@ -2621,6 +2646,9 @@ def create_app(
             turns=usable,
             quote_ids=quote_ids,
             settings=cfg,
+            # spec 053 补充：调用方可以给这一批指定关注度，
+            # 它会直接决定摘要详略（优先于查表）。
+            attention=body.attention,
         )
         return IngestResponse(
             job_id=job.job_id,

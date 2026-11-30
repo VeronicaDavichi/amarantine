@@ -109,6 +109,9 @@ def _tool_remember(settings: Settings, args: dict[str, Any]) -> dict[str, Any]:
         important=args.get("important", False),
         emotion_intensity=args.get("emotion_intensity", 0.0),
         context=args.get("context"),
+        # spec 053 补充：写入方可以直接表达关注度，不必先调 memory_attention。
+        # 它只写表（summary 已成型，改不了这条的详略），影响之后的切分。
+        attention=args.get("attention"),
         settings=settings,
     )
     return result.to_tool_result()

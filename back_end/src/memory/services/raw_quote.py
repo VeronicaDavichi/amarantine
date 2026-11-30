@@ -791,6 +791,11 @@ def run_ingest(
     settings: Settings,
     raw_store: RawQuoteStore | None = None,
     job_store: IngestJobStore | None = None,
+    #: 这一批的关注度 0–1（spec 053 补充）。
+    #:
+    #: 传了就直接用它决定摘要详略，**不查关注度表** —— 调用方比表更权威
+    #: （用户当场说「这次的事多记点」）。不传则退回查表的老行为。
+    attention: float | None = None,
 ) -> IngestOutcome:
     """后台把一批 turn 变成事件卡。
 
@@ -835,8 +840,16 @@ def run_ingest(
 
     # spec 053 第①层：这批原文涉及的最高关注度决定摘要写多细。
     # 用原文提实体（不等摘要），失败退回 brief（与无此特性时一致）。
-    _level = _detail_level_for(namespace, [str(t.get("text") or "") for t in usable],
-                               settings)
+    if attention is not None:
+        # 调用方显式给了关注度 → 直接换算档位，不查表。
+        from memory.services.entity_attention import detail_level as _to_level
+
+        _level = _to_level(float(attention))
+        logger.info("ingest 用调用方给的关注度 %.2f → 档位 %s",
+                    float(attention), _level)
+    else:
+        _level = _detail_level_for(
+            namespace, [str(t.get("text") or "") for t in usable], settings)
 
     rounds, dropped = 1, 0
     if session_id:

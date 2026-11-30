@@ -69,23 +69,11 @@ namespace `qq-10000000001-v2`，3964 张卡）：
 
 ### 第③层为什么现在做不了
 
-它作用在图通道的扩展路上（`INVOLVES` / `MENTIONS` / `RELATED`）。
-实测 v2 的图：
+它作用在图通道的扩展路（`INVOLVES` / `MENTIONS` / `RELATED`）。
+但 v2 实测：**3964 张卡里只有 698 张（17.6%）连得上人物**，平均每卡 0.2 个人。
+82.4% 的卡在起点就断了 —— 放大扩展范围只会放大噪声。
 
-| 指标 | 值 |
-|---|---|
-| `RELATED`（共现，最密的边） | 18791 |
-| `INVOLVES`（人物） | 797 |
-| `MENTIONS`（实体） | 1651 |
-| **有人物的卡** | **698 / 3964 = 17.6%** |
-| **有实体的卡** | **1328 / 3964 = 33.5%** |
-| 平均每卡人物数 | **0.2** |
-
-**82.4% 的卡连不上任何人物。** 「关注小张 → 多挖小张的弱边」这条链，
-在起点就断了 —— 放大扩展范围只会在稀疏图上放大噪声。
-
-要解锁第③层，前置工作是**按卡补人物/实体抽取**（3964 张卡过 LLM，约 1–2 小时），
-那是独立一件事，不该塞进本 spec 的实现里。
+完整数据与解锁条件见 [graph-weak-edges.md](graph-weak-edges.md)。
 
 ### 所以本 spec 只做 ①②
 
@@ -307,6 +295,8 @@ LLM 会自己猜「用户大概很关注小张吧」——那样 attention 就�
 - [x] T5 `forget`：`ForgetCandidate.attention` + 批量填 + `high_attention → NEED_REVIEW`（10 条测试）
 - [x] T6 MCP 工具 `memory_attention`（三道护栏，9 条测试）
 - [x] T7 文档：user-manual「关注度」一节
+- [x] T8 **attention 由写入方传入**（用户要求）：`memory_remember` /
+      `/admin/ingest` / `/admin/realtime` 都收 `attention` 参数
 
 ### 第③层：不在本 spec 范围（blocked）
 
@@ -395,3 +385,16 @@ forget 10 / tool 9。全量 **1811 passed**。
 
 **blocked**，原因见上面「分期」一节：v2 的图里只有 17.6% 的卡连得上人物。
 前置工作是「按卡补人物/实体抽取」，另起 spec。
+
+### 2026-11-30 · attention 改为「写入时由调用方传入」
+
+用户要求：不预先配死，让 LLM 存数据时能输入。
+
+三个写入入口都能带 `attention`：`memory_remember` / `/admin/ingest` / `/admin/realtime`。
+优先级：**请求传的 > 表里的 > 默认低档**。
+
+**只有 `/admin/ingest` 能影响摘要长度**（它在切分之前拿到 attention）；
+另两个拿到的是已定型的文本，只能写表、影响之后。
+细节与实现见 [write-path-attention.md](write-path-attention.md)。
+
+测试 1833 passed（新增 12 条）。

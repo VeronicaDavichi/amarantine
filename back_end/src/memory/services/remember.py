@@ -158,6 +158,13 @@ def remember_event(
     emotion_intensity: float = 0.0,
     context: str | None = None,
     raw_quote_ids: list[str] | None = None,
+    #: 对 summary 里那些实体的关注度 0–1（spec 053 补充）。
+    #:
+    #: **只写关注度表，不改这条卡的摘要** —— 拿到的是已切好的 summary，
+    #: 详略在切分阶段就定了。它的作用是「记下我关注这个人」，
+    #: 让之后 ingest 的 `_detail_level_for` 查表时用上。
+    #: 想影响**这一批**的摘要长度，走 `/admin/ingest(attention=...)`。
+    attention: float | None = None,
     settings: Settings,
     store: WeaviateStore | None = None,
     counter: DirectiveCounter | None = None,
@@ -478,6 +485,17 @@ def remember_event(
             settings=settings,
         )
 
+        # spec 053 补充：写入方表达的关注度 → 记进表，影响之后的切分档位。
+        #
+        # 放在写卡**之后**：表写失败不该让卡写失败（卡是主路径，表是增强）。
+        # targets 从 summary 提实体 —— 与 `_detail_level_for` 用同一套提取器，
+        # 保证「写进去的名字」和「之后查出来的名字」是一致的。
+        if attention is not None:
+            _remember_attention(
+                namespace=namespace, summary=summary,
+                attention=float(attention), settings=settings,
+            )
+
         return RememberResult(
             event_id=event_id,
             created=True,
@@ -705,6 +723,52 @@ def _record_surname_declarations(
             event_id,
         )
     return fresh
+
+
+def _remember_attention(
+    *,
+    namespace: str,
+    summary: str,
+    attention: float,
+    settings: Settings,
+) -> int:
+    """把写入方给的关注度记到涉及的实体上（spec 053 补充）。
+
+    ## 为什么 targets 从 summary 提
+
+    与 `raw_quote._detail_level_for` 用同一个提取器，保证「写进去的名字」
+    和「之后 ingest 查出来的名字」是同一批 —— 否则会出现「设了小张 0.9，
+    但查的时候提出来的是小张老师，档位不生效」。
+
+    ## 失败不影响写卡
+
+    返回实际写入的条数；任何异常都吞掉并记 debug。
+    """
+    try:
+        from memory.services.entity_attention import AttentionStore
+        from memory.services.labeler import extract_entities
+        from memory.services.raw_quote import db_path_from_settings
+
+        names: list[str] = []
+        for ent in extract_entities(summary or ""):
+            name = getattr(ent, "name", None)
+            if name and name not in names:
+                names.append(name)
+        if not names:
+            logger.debug("attention 没有可挂的实体（summary 里提不出名字）")
+            return 0
+
+        store = AttentionStore(db_path_from_settings(settings))
+        for name in names:
+            store.set(
+                namespace, name, attention,
+                note="写入时由调用方指定", decided_by="write",
+            )
+        logger.info("写入时记下关注度 %.2f → %s", attention, names)
+        return len(names)
+    except Exception as exc:  # noqa: BLE001 - 增强项，绝不影响写卡
+        logger.warning("写关注度失败（已忽略）: %s", exc)
+        return 0
 
 
 def _vector_text_for(

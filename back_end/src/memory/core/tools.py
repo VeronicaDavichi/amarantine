@@ -108,6 +108,19 @@ TOOLS: dict[str, dict[str, Any]] = {
                         "将来按话题回溯时才能串起来。不填则不建话题关联。"
                     ),
                 },
+                "attention": {
+                    "type": "number",
+                    "description": (
+                        "对 summary 里那些人的关注度 0–1（可选）。"
+                        "**只在用户明确表达重视程度时填**"
+                        "（「我很在意小张」「以后小张的事多记点」），"
+                        "不要从聊天频次或你自己的猜测里推断。"
+                        "填了会记下这个关注度，之后关于他们的记忆会更详细；"
+                        "不填就保持原样。"
+                    ),
+                    "minimum": 0,
+                    "maximum": 1,
+                },
             },
             "required": ["summary"],
             "additionalProperties": False,
