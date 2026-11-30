@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: complete
 created: 2026-11-27
 priority: high
 tags:
@@ -8,12 +8,15 @@ tags:
 - vector
 - embedding
 created_at: 2026-11-27T02:27:07.475564300Z
-updated_at: 2026-11-27T02:27:17.444482169Z
+updated_at: 2026-11-30T01:16:30.509640757Z
+completed_at: 2026-11-30T01:16:30.509640757Z
 transitions:
 - status: planned
   at: 2026-11-27T02:27:17.249188643Z
 - status: in-progress
   at: 2026-11-27T02:27:17.444482169Z
+- status: complete
+  at: 2026-11-30T01:16:30.509640757Z
 ---
 # 向量源换成原文 + 摘要转关键词，双命中
 

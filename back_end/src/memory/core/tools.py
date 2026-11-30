@@ -139,6 +139,42 @@ TOOLS: dict[str, dict[str, Any]] = {
             "additionalProperties": False,
         },
     },
+    "memory_attention": {
+        "name": "memory_attention",
+        "description": (
+            "设置对某人/某事物的**关注度**（0–1）。关注度越高，之后关于他的事"
+            "记得越细（摘要更长）、越不容易被遗忘。"
+            "\n\n**只在这一种情况下调用**：用户明确表达了对某人的重视程度"
+            "（例如「我很在意小张」「以后小张的事多记点」「这个项目重点跟」）。"
+            "\n**绝对不要**从聊天频次、被提到的次数、你的猜测里去推断关注度 —— "
+            "那会长期影响之后所有记忆的详略，一旦猜错很难纠正。"
+            "\n用户没有明确表达时，不要调用这个工具。"
+            "\n\n`note` 必填：写清用户的原话依据，便于人审计与推翻。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "description": "实体名（人名或事物名），与记忆里用的是同一个名字",
+                },
+                "attention": {
+                    "type": "number",
+                    "description": "关注度 0–1。0.3 以下=日常，0.3–0.7=比较在意，0.7 以上=很在意",
+                    "minimum": 0,
+                    "maximum": 1,
+                },
+                "note": {
+                    "type": "string",
+                    "description": (
+                        "必填。用户的原话依据，例如「用户说：小张的事多记一点」"
+                    ),
+                },
+            },
+            "required": ["name", "attention", "note"],
+            "additionalProperties": False,
+        },
+    },
     "memory_whoami": {
         "name": "memory_whoami",
         "description": (

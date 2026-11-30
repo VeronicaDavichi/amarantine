@@ -594,6 +594,33 @@ class IngestRequest(BaseModel):
     roster: list[str | dict[str, Any]] | None = None
 
 
+class AttentionItem(BaseModel):
+    """一条实体关注度（spec 053）。"""
+
+    name: str
+    attention: float
+    since: str
+    note: str = ""
+    decided_by: str = "manual"
+    #: 派生：这一档会让摘要写多细（brief / normal / rich）
+    detail_level: str = "brief"
+
+
+class AttentionListResponse(BaseModel):
+    namespace: str
+    items: list[AttentionItem] = []
+    #: 当前生效的三档边界（前端/文档对得上）
+    tier_low: float = 0.3
+    tier_high: float = 0.7
+
+
+class AttentionSetRequest(BaseModel):
+    attention: float
+    note: str = ""
+    #: `manual`（人设的）/ `llm`（LLM 转达用户原话）。便于人一眼分辨并推翻。
+    decided_by: str = "manual"
+
+
 class RealtimeImage(BaseModel):
     """实时消息里的图片（spec 056）。
 
@@ -2250,6 +2277,87 @@ def create_app(
         )
 
     # ------------------------------------------------- 原文层（4.2 / 4.8）
+
+    # ------------------------------------------- 实体关注度（spec 053 第①层）
+
+    def _attention_store():
+        from memory.services.entity_attention import AttentionStore
+        from memory.services.raw_quote import db_path_from_settings
+
+        return AttentionStore(db_path_from_settings(cfg))
+
+    @app.get(
+        "/admin/entities/attention",
+        response_model=AttentionListResponse,
+        dependencies=[Depends(require_token)],
+    )
+    def admin_attention_list(namespace: str | None = None) -> AttentionListResponse:
+        """列出已设置关注度的实体（按关注度降序）。"""
+        from memory.services.entity_attention import TIER_HIGH, TIER_LOW, detail_level
+
+        ns = _namespace(namespace)
+        rows = _attention_store().list_all(ns)
+        return AttentionListResponse(
+            namespace=ns,
+            items=[
+                AttentionItem(
+                    name=a.name,
+                    attention=a.attention,
+                    since=a.since,
+                    note=a.note,
+                    decided_by=a.decided_by,
+                    detail_level=detail_level(a.attention),
+                )
+                for a in rows
+            ],
+            tier_low=TIER_LOW,
+            tier_high=TIER_HIGH,
+        )
+
+    @app.put(
+        "/admin/entities/attention",
+        response_model=AttentionItem,
+        dependencies=[Depends(require_token)],
+    )
+    def admin_attention_set(
+        body: AttentionSetRequest, namespace: str | None = None, name: str = ""
+    ) -> AttentionItem:
+        """设置某实体的关注度（0–1）。
+
+        **只影响之后新写入的记忆**：早期卡一字不改（spec 053 的设计意图 ——
+        模拟「刚认识时记得少、后来越来越细」，改写老卡等于伪造记忆）。
+        """
+        from memory.services.entity_attention import detail_level
+
+        ns = _namespace(namespace)
+        clean = (name or "").strip()
+        if not clean:
+            raise HTTPException(status_code=400, detail="name 不能为空")
+        try:
+            got = _attention_store().set(
+                ns, clean, body.attention,
+                note=body.note, decided_by=body.decided_by or "manual",
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return AttentionItem(
+            name=got.name, attention=got.attention, since=got.since,
+            note=got.note, decided_by=got.decided_by,
+            detail_level=detail_level(got.attention),
+        )
+
+    @app.delete(
+        "/admin/entities/attention",
+        dependencies=[Depends(require_token)],
+    )
+    def admin_attention_delete(namespace: str | None = None, name: str = "") -> dict:
+        """取消关注度（回到默认低档）。"""
+        ns = _namespace(namespace)
+        clean = (name or "").strip()
+        if not clean:
+            raise HTTPException(status_code=400, detail="name 不能为空")
+        removed = _attention_store().delete(ns, clean)
+        return {"namespace": ns, "name": clean, "removed": removed}
 
     @app.post(
         "/admin/realtime",

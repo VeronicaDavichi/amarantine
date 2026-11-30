@@ -23,6 +23,11 @@ from dataclasses import dataclass, field
 from datetime import date
 
 #: 桶名（与 ADR 4.6/4.7 的返回结构一致）
+#: 关注度保护阈值（spec 053）：达到这个值就进 NEED_REVIEW，不自动清理。
+#: 比 `entity_attention.TIER_HIGH`（0.7）低 —— 只要明确表达了关注，
+#: 就该拦一下自动清理，不必等到「很在意」。
+PROTECT_ATTENTION = 0.5
+
 BUCKET_PROTECTED = "PROTECTED"
 BUCKET_NEED_REVIEW = "NEED_REVIEW"
 BUCKET_SAFE_TO_DELETE = "SAFE_TO_DELETE"
@@ -50,6 +55,11 @@ class ForgetCandidate:
     #: 被有效引用次数（A10 第 5 类硬信号）：`confirmed_by_use` 累计值。
     #: 默认 0 = 从未被引用，不触发保护。
     confirmed_by_use: int = 0
+    #: 这张卡涉及的最高实体关注度（spec 053）。默认 0 = 没配过，不触发。
+    #:
+    #: **与 `importance` 独立**：一条卡可能 importance 很低（当时看着是琐事），
+    #: 但涉及你在意的人（「小张说他妈住院了」）—— 这种不该被当垃圾清掉。
+    attention: float = 0.0
     #: 事件级邻域（spec 022）：通过共享实体能到达的**其它 Event** 数量。
     #:
     #: `None` 有明确含义：**图不可用**，此时一律不判孤岛。
@@ -184,6 +194,10 @@ def classify(
     # 注意这不是"豁免"（豁免=自动保留），而是升级为人工裁决。
     if candidate.importance >= protect_importance:
         return verdict(BUCKET_NEED_REVIEW, "high_importance")
+    # ---- 5b) 涉及高关注实体 → 人工看（spec 053 第②层）----
+    # 与 importance 同级但独立判：关注的是「这个人」，不是「这条有多重要」。
+    if candidate.attention >= PROTECT_ATTENTION:
+        return verdict(BUCKET_NEED_REVIEW, "high_attention")
 
     # ---- 5.5) 孤岛判定（spec 022）----
     #

@@ -64,6 +64,26 @@ def load_candidates(settings: Settings, namespace: str) -> list[ForgetCandidate]
         logger.warning("召回计数表不可用，last_recalled_at 将缺失", exc_info=True)
         counter = None
 
+    # spec 053 第②层：把关注度表整个读进内存（几十条量级），逐卡取 max。
+    # 不这么做就是 N+1：3964 张卡 × 一次 SQLite 往返。
+    att_map: dict[str, float] = {}
+    try:
+        from memory.services.entity_attention import AttentionStore
+
+        for a in AttentionStore(db_path_from_settings(settings)).list_all(namespace):
+            if a.name:
+                att_map[a.name] = a.attention
+    except Exception:  # noqa: BLE001 - 关注度表不可用不该让扫描失败
+        logger.debug("关注度表不可用，attention 全部按 0 处理", exc_info=True)
+
+    def _attention_of(row: dict) -> float:
+        """这张卡涉及的实体里最高的关注度。没配过就是 0。"""
+        if not att_map:
+            return 0.0
+        names = list(row.get("entity_names") or [])
+        # 兜底：老卡可能只填了 summary 里的名字，用同一份 map 取 max 即可
+        return max((att_map.get(str(n), 0.0) for n in names), default=0.0)
+
     out: list[ForgetCandidate] = []
     for r in rows:
         event_id = r["event_id"]
@@ -87,6 +107,7 @@ def load_candidates(settings: Settings, namespace: str) -> list[ForgetCandidate]
                 pinned=bool(r.get("pinned")),
                 unresolved=list(r.get("unresolved") or []),
                 confirmed_by_use=int(r.get("confirmed_by_use") or 0),
+                attention=_attention_of(r),
                 review_verdict=r.get("review_verdict"),
                 # graph_degree / neighbor_events 不在这里填 —— 它们要查 Neo4j，
                 # 属于 IO，由 scan() 批量查。留空 = 图不可用时的默认值。

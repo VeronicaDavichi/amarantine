@@ -86,6 +86,32 @@ class SplitResult:
     def __bool__(self) -> bool:
         return bool(self.parts)
 
+#: 摘要详略档位（spec 053）。键是 `entity_attention.detail_level()` 的返回值。
+#:
+#: **brief 的措辞必须与改造前逐字一致** —— 它是绝大多数实体的默认档
+#: （未配置关注度 = 低档），任何改动都是全局行为漂移。
+_DETAIL_LINES = {
+    "brief": "一句话事件描述（**概括，不要照抄原话**；纯图片/表情写成「某人在群里发了图片」）",
+    "normal": (
+        "两三句话描述（**概括，不要照抄原话**）：写清时间、涉及的人、"
+        "做了什么、结果如何；纯图片/表情仍写成「某人在群里发了图片」"
+    ),
+    "rich": (
+        "完整一段描述（**概括，不要照抄原话**）：除了时间、人物、动作、结果，"
+        "还要写背景（为什么做）、起因、后续影响；纯图片/表情仍写成"
+        "「某人在群里发了图片」"
+    ),
+}
+
+#: 默认档。任何未知值都回落到它 —— 提示词层不该因为脏输入崩。
+DEFAULT_DETAIL_LEVEL = "brief"
+
+
+def detail_line(level: str | None) -> str:
+    """档位 → 提示词里的那一行要求。未知档位退回默认。"""
+    return _DETAIL_LINES.get((level or "").strip(), _DETAIL_LINES[DEFAULT_DETAIL_LEVEL])
+
+
 _SYSTEM = """你是事件切分器。把用户说的一段话拆成若干条独立事件。
 
 规则：
@@ -98,6 +124,27 @@ _SYSTEM = """你是事件切分器。把用户说的一段话拆成若干条独�
 
 输出格式：
 ["张三决定项目A延期到六月", "体检发现血压偏高"]"""
+
+
+#: 简单路径的「加码要求」：按档位追加在 `_SYSTEM` 后面。
+#:
+#: 用追加而不是替换整段 —— **brief 为空串，行为与改造前逐字节一致**。
+#: 这两条的措辞刻意避开 `_SYSTEM` 里已有的「只拆不合」，只谈详略。
+_DETAIL_SUFFIX = {
+    "brief": "",
+    "normal": (
+        "\n\n补充要求：每条用两三句话写，包含**时间、涉及的人、做了什么、结果**。"
+    ),
+    "rich": (
+        "\n\n补充要求：每条用完整一段话写，除了时间、人物、动作、结果，"
+        "还要交代**背景（为什么做）、起因、后续影响**。"
+    ),
+}
+
+
+def _system_for(level: str | None) -> str:
+    """`_SYSTEM` + 档位追加要求。未知档位等同 brief（不追加）。"""
+    return _SYSTEM + _DETAIL_SUFFIX.get((level or "").strip(), "")
 
 
 def _looks_like_echo(parts: list[str], text: str) -> bool:
@@ -125,6 +172,7 @@ def _split_once(
     *,
     client: Any | None = None,
     timeout_s: float | None = None,
+    detail_level: str = DEFAULT_DETAIL_LEVEL,
 ) -> list[str]:
     """切一次，**不截断**：LLM 返回多少条就给多少条。
 
@@ -182,7 +230,7 @@ def _split_once(
         raw = chat(
             [{"role": "user", "content": prompt}],
             settings,
-            system=_SYSTEM,
+            system=_system_for(detail_level),
             max_tokens=_est,
             client=client,
             timeout_s=timeout_s,
@@ -237,7 +285,7 @@ _SYSTEM_SOURCED = """你是事件切分器。我会给你两段文本：
 - 【待切分】：本次要处理的 {n} 条消息
 
 把【待切分】拆成若干条独立事件，每条输出：
-- summary: 一句话事件描述（**概括，不要照抄原话**；纯图片/表情写成「某人在群里发了图片」）
+- summary: {detail_line}
 - source_indices: 这条事件依据了【待切分】里的第几条（1 开始的序号数组）
 - merge_into: 如果这条与【已有卡片】里的某条是**同一件事**，填它的 event_id；否则 null
 
@@ -274,6 +322,7 @@ def split_with_sources(
     existing: list[dict] | None = None,
     client: Any | None = None,
     timeout_s: float | None = None,
+    detail_level: str = DEFAULT_DETAIL_LEVEL,
 ) -> list[SourcedEvent]:
     """带会话上文的切分，返回带源索引的事件。
 
@@ -331,6 +380,7 @@ def split_with_sources(
                 system=_SYSTEM_SOURCED.format(
                     n=len(window),
                     existing="\n".join(exist_lines) or "（无）",
+                    detail_line=detail_line(detail_level),
                 ),
                 max_tokens=_est,
                 client=client,
@@ -354,9 +404,10 @@ def split_with_sources(
                     [{"role": "user", "content": short_prompt}],
                     settings,
                     system=_SYSTEM_SOURCED.format(
-                    n=len(window),
-                    existing="\n".join(exist_lines) or "（无）",
-                ),
+                        n=len(window),
+                        existing="\n".join(exist_lines) or "（无）",
+                        detail_line=detail_line(detail_level),
+                    ),
                     max_tokens=_est,
                     client=client,
                     timeout_s=timeout_s,
@@ -443,6 +494,7 @@ def split_all(
     client: Any | None = None,
     timeout_s: float | None = None,
     max_rounds: int = MAX_SPLIT_ROUNDS,
+    detail_level: str = DEFAULT_DETAIL_LEVEL,
 ) -> SplitResult:
     """切完整段文本：超上限就**按行二分再来**，而不是截断（spec 036）。
 
@@ -471,7 +523,8 @@ def split_all(
 
     while queue:
         chunk, depth = queue.pop(0)
-        got = _split_once(chunk, settings, client=client, timeout_s=timeout_s)
+        got = _split_once(chunk, settings, client=client, timeout_s=timeout_s,
+                          detail_level=detail_level)
 
         # **严格大于**才二分：`== MAX_EVENTS` 是「刚好到上限」，一条没丢，
         # 不该为它多付一次 LLM 调用（A2「≤40 条行为不变」也靠这条）。

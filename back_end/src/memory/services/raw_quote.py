@@ -665,6 +665,44 @@ def _min_ts(turns: list[dict[str, Any]]) -> str | None:
     return min(stamps) if stamps else None
 
 
+def _detail_level_for(namespace: str, texts: list[str], settings) -> str:
+    """这一批原文涉及的最高关注度 → 摘要详略档位（spec 053 第①层）。
+
+    ## 为什么用原文提实体
+
+    循环依赖：摘要 → 提实体 → 查 attention → 改摘要长度。
+    原文里出现「小张」就够匹配，不必等摘要。
+
+    ## 为什么任何失败都退回低档
+
+    attention 是增强项。查表失败（表不存在 / SQLite 锁）就退回 brief ——
+    与没有这个特性时行为完全一致。**写卡是主路径，不能被它拖垮。**
+
+    Returns:
+        `"brief"` / `"normal"` / `"rich"`
+    """
+    try:
+        from memory.services.entity_attention import (
+            AttentionStore,
+            detail_level as _to_level,
+        )
+        from memory.services.labeler import extract_entities
+
+        names: list[str] = []
+        for text in texts:
+            for ent in extract_entities(text or ""):
+                name = getattr(ent, "name", None) or str(ent)
+                if name:
+                    names.append(name)
+        if not names:
+            return "brief"
+        store = AttentionStore(db_path_from_settings(settings))
+        return _to_level(store.max_attention(namespace, names))
+    except Exception as exc:  # noqa: BLE001 - 增强项，绝不阻断写卡
+        logger.debug("取 attention 档位失败（退回 brief）: %s", exc)
+        return "brief"
+
+
 def quotes_for_event(
     event: object,
     quote_ids: list[str],
@@ -795,6 +833,11 @@ def run_ingest(
         split_with_sources,
     )
 
+    # spec 053 第①层：这批原文涉及的最高关注度决定摘要写多细。
+    # 用原文提实体（不等摘要），失败退回 brief（与无此特性时一致）。
+    _level = _detail_level_for(namespace, [str(t.get("text") or "") for t in usable],
+                               settings)
+
     rounds, dropped = 1, 0
     if session_id:
         try:
@@ -803,7 +846,9 @@ def run_ingest(
                 namespace, session_id, before_ts=batch_min_ts, limit=CONTEXT_TURNS
             )
             existing = _recent_cards(namespace, session_id, settings)
-            events = split_with_sources(context, usable, settings, existing=existing)
+            events = split_with_sources(
+                context, usable, settings, existing=existing,
+                detail_level=_level)
             if any(e.needs_more_context for e in events):
                 context = raw_store.recent_for_session(
                     namespace, session_id, before_ts=batch_min_ts,
@@ -811,7 +856,8 @@ def run_ingest(
                 )
                 existing = _recent_cards(namespace, session_id, settings)
                 events = split_with_sources(
-                    context, usable, settings, existing=existing)
+                    context, usable, settings, existing=existing,
+                    detail_level=_level)
         except Exception as exc:  # noqa: BLE001
             outcome.errors.append(f"{type(exc).__name__}: {exc}")
             job_store.set_status(
@@ -823,7 +869,7 @@ def run_ingest(
     else:
         joined = "\n".join(f'{t["role"]}: {t["text"]}' for t in usable)
         try:
-            split = split_all(joined, settings)
+            split = split_all(joined, settings, detail_level=_level)
         except Exception as exc:  # noqa: BLE001 - 批级故障才把整批标 failed
             outcome.errors.append(f"{type(exc).__name__}: {exc}")
             job_store.set_status(

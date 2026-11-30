@@ -1,5 +1,5 @@
 ---
-status: draft
+status: in-progress
 created: 2026-11-27
 priority: high
 tags:
@@ -8,7 +8,12 @@ tags:
 - forget
 - attention
 created_at: 2026-11-27T04:21:47.963026300Z
-updated_at: 2026-11-27T04:22:09.429563030Z
+updated_at: 2026-11-30T01:16:47.892802128Z
+transitions:
+- status: planned
+  at: 2026-11-30T01:16:47.748801173Z
+- status: in-progress
+  at: 2026-11-30T01:16:47.892802128Z
 ---
 # 实体关注度：attention 0–1 控制摘要详略、遗忘与弱边召回
 
@@ -47,6 +52,42 @@ updated_at: 2026-11-27T04:22:09.429563030Z
 `attention` 是**实体的属性**（"小张有多重要"），跨记忆持久存在。
 「小张换了工作」这件事只发生一次，但我对小张的关注是长期的 ——
 这就是两者不能合并的原因（用户明确选了新增 `attention`）。
+
+## 分期：三层不等价，必须拆开做
+
+三层的作用面完全不同，**依赖的前置条件也不同**。实测数据（2026-11-30，
+namespace `qq-10000000001-v2`，3964 张卡）：
+
+| 层 | 作用 | 前置依赖 | 现在能做吗 |
+|---|---|---|---|
+| **① 摘要详略** | 关注对象的事记得更细 | 无（只改提示词） | ✅ 能做 |
+| **② 遗忘保护** | 关注对象的卡不被自动清 | 无（SQLite 表） | ✅ 能做 |
+| **③ 弱边扩展** | 关注对象的间接关联被召回 | **图里得有人物/实体边** | ❌ **做不了** |
+
+### 第③层为什么现在做不了
+
+它作用在图通道的扩展路上（`INVOLVES` / `MENTIONS` / `RELATED`）。
+实测 v2 的图：
+
+| 指标 | 值 |
+|---|---|
+| `RELATED`（共现，最密的边） | 18791 |
+| `INVOLVES`（人物） | 797 |
+| `MENTIONS`（实体） | 1651 |
+| **有人物的卡** | **698 / 3964 = 17.6%** |
+| **有实体的卡** | **1328 / 3964 = 33.5%** |
+| 平均每卡人物数 | **0.2** |
+
+**82.4% 的卡连不上任何人物。** 「关注小张 → 多挖小张的弱边」这条链，
+在起点就断了 —— 放大扩展范围只会在稀疏图上放大噪声。
+
+要解锁第③层，前置工作是**按卡补人物/实体抽取**（3964 张卡过 LLM，约 1–2 小时），
+那是独立一件事，不该塞进本 spec 的实现里。
+
+### 所以本 spec 只做 ①②
+
+第③层的设计保留在下面（思路是对的），但**标为 blocked**，
+等「按卡补图」做完后另起 spec。
 
 ## Design
 
@@ -170,63 +211,13 @@ if candidate.attention >= PROTECT_ATTENTION:      # 新增
 `forget_scan.load_candidates()` 批量查一次 `entity_attention`，
 按卡的 `entity_names` 取 max 填进去（**批量查，不是每卡一次**）。
 
-### 召回路径：弱边按 attention 放宽
+### 召回路径：弱边按 attention 放宽（⚠️ 第③层 · blocked）
 
-这是主人最强调的一层。但**第一版设计是空中楼阁**，已推翻：
+这一层的完整设计（7 条图路、RELATED 共现边、为什么只加不减）
+已拆到 [graph-weak-edges.md](graph-weak-edges.md)。
 
-> ❌ 原设计：图通道按 `confidence` 阈值放宽 `probable` 边。
->
-> 实测查证（2026-11-27，namespace `qq-10000000001`）：
->
-> | 边类型 | 条数 | 有 confidence 吗 | 参与召回吗 |
-> |---|---|---|---|
-> | `INVOLVES` | 1239 | ❌ 无 | ✅ 路 1/3/4 |
-> | `MENTIONS` | 1434 | ❌ 无 | ✅ 路 2/3/4 |
-> | `RELATED`（共现） | 19927 | ❌ 无 | ✅ 老 cypher 路 3 |
-> | `OWNS`/`MAINTAINS`/… | 84 | ✅ 有（0.5–1.0） | ❌ **不参与召回** |
->
-> 也就是说：**能参与召回的边都没有 confidence，有 confidence 的边都不参与召回。**
-> 原设计的阈值在代码里根本没有落点。
-
-**真正的「弱边」是 `RELATED` 共现边**（19927 条 / 4383 卡 ≈ 4.5 条/卡）：
-它只知道「这两条记忆提到过同一个东西」，是最松的关联 —— 正是
-「关注他就要多挖他的蛛丝马迹」该作用的地方。
-
-#### 落点：扩展范围，不是阈值
-
-图通道现有 7 条路（`_SEARCH_CYPHER`），其中路 3/4 是**扩展**：
-
-```
-路 1  人直连       INVOLVES        ← 强信号，不动
-路 2  实体直连     MENTIONS        ← 强信号，不动
-路 3  实体→人→他人的其他事件         ← 扩展（1 跳）
-路 4  实体→动作→同动作且共享人的事件  ← 扩展
-路 7  别名主人直连                    ← 强信号，不动
-```
-
-按 attention 加码（**只加不减**，避免伤到现有召回）：
-
-| attention | 图通道行为 |
-|---|---|
-| 未配置 / < 0.3 | 现状：路 1/2/3/4/7，扩展 1 跳 |
-| 0.3–0.7 | 路 3/4 的 `limit` × 2（多挖一层邻居） |
-| ≥ 0.7 | 再加 **`RELATED` 1 跳扩展**（老 cypher 里已有这条，新 cypher 补上） |
-
-**为什么「只加不减」**：把低 attention 的扩展关掉会**降低**现有召回，
-而 attention 是新增能力，不该顺手砍掉旧行为。低档就是今天的默认。
-
-#### 不做 RRF 加权
-
-原设计还写了「图通道给更高位次」，撤掉 ——
-ADR C.B4 定的是**等权**，为了一个可选特性去破等权不划算。
-attention 的效果通过「多召回到候选」体现，由 rerank / 动态 K 自然排序。
-
-#### 触发条件：只看 query 里显式提到的实体
-
-- query 里出现「小张」→ 查小张的 attention → 按档加码
-- query 里只有「他」「那个人」→ **不触发**（指代消解在 LLM 侧，服务端不做）
-
-这条边界要写清，否则会有人期待「说『他』也能生效」。
+**当前 blocked**：v2 的图里只有 17.6% 的卡连得上人物，
+放大扩展范围只会在稀疏图上放大噪声。前置工作是「按卡补人物/实体抽取」。
 
 ### 输入方式
 
@@ -304,15 +295,20 @@ LLM 会自己猜「用户大概很关注小张吧」——那样 attention 就�
 
 ## Plan
 
-- [ ] T1 `services/entity_attention.py`：表（含 `since`）+ CRUD + `max_attention(names)` 批量查
-- [ ] T2 管理接口三件（GET 列表 / PUT 设置 / DELETE 取消）
-- [ ] T3 `llm_split`：`detail_level` 参数 → 提示词三档（**两条切分路径都要支持**）
-- [ ] T4 `ingest` 接线：原文粗提实体 → 查 attention 取 max → 传 detail_level
-- [ ] T5 `graph_search`：按 attention **加码扩展范围**（路 3/4 的 limit ×2 → 再加 RELATED 1 跳）
-- [ ] T6 `forget`：`ForgetCandidate` 加 attention；`load_candidates` 批量填；
-      分桶加 `high_attention → NEED_REVIEW`
-- [ ] T7 MCP 工具 `memory_attention`（description 限「用户明确表达」+ note 必填）
-- [ ] T8 文档：user-manual「关注度」一节（三档 / 时间维度 / 与 entity_suppress 的区别）
+### 本期做 ①②（不依赖图）
+
+- [x] T1 `services/entity_attention.py`：表（含 `since`）+ CRUD + `max_attention` 批量查（26 条测试）
+- [x] T2 `/admin/entities/attention` 三件（9 条测试）
+- [x] T3 `llm_split`：三档提示词，**两条切分路径都支持**（12 条测试）
+- [x] T4 `ingest` 接线：原文提实体 → 查 attention 取 max → 传档位（8 条测试）
+- [x] T5 `forget`：`ForgetCandidate.attention` + 批量填 + `high_attention → NEED_REVIEW`（10 条测试）
+- [x] T6 MCP 工具 `memory_attention`（三道护栏，9 条测试）
+- [x] T7 文档：user-manual「关注度」一节
+
+### 第③层 blocked（等「按卡补图」）
+
+- [ ] T8 `graph_search`：按 attention 加码扩展范围 —— **前置：卡上得先有人物/实体边**
+- [ ] T9 补图：3964 张卡过一遍人物/实体抽取（**独立工作量**，另起 spec 更合适）
 
 ## Test
 
@@ -322,8 +318,8 @@ LLM 会自己猜「用户大概很关注小张吧」——那样 attention 就�
 | D2 | attention=0.8 时摘要明显更长，且含时间/人物/动作 | 真库：写入 5 条对比字数分布 |
 | D3 | 多实体取 max：A=0.9 B=0.1 → 走高档 | 单测 |
 | D4 | 空/未配置的名字不报错，按日常档 | 单测 |
-| D5 | 图通道：高 attention 时路 3/4 的 limit 放大且启用 RELATED 扩展；低档与今天完全一致 | 单测（fake driver）+ 真库抽查 |
-| D5b | **只加不减**：低档的召回结果与改动前逐条一致 | 真库：60 样本改动前后比对 |
+| ~~D5~~ | ~~图通道按 attention 放大扩展~~ | **blocked**：挂到第③层 |
+| ~~D5b~~ | ~~低档召回与改动前一致~~ | **blocked**：挂到第③层 |
 | D6 | 遗忘：涉及高 attention 实体的卡进 `NEED_REVIEW`（不是 `PROTECTED`，也不是 `SAFE_TO_DELETE`） | 单测 |
 | D7 | **attention 升高后，早期卡一字不改**（这是设计意图，不是妥协） | 真库：设 0.1 写卡 → 改成 0.9 → 查旧卡 summary/event_id 完全不变 |
 | D7b | attention=0.9 之后新写的卡明显更细，新旧两批并存 | 真库：同话题前后各写一条，对比字数 |
@@ -334,17 +330,6 @@ LLM 会自己猜「用户大概很关注小张吧」——那样 attention 就�
 
 ## Notes
 
-### 为什么「弱边」这层最重要
-
-前两层（摘要长度、遗忘）是**让记忆更细**；
-第三层是**让检索更愿意联想**。用户原话：
-
-> 关注多的人记住他的细节越多……更是他的弱边也会被更多的考虑进来
-
-对一个你在意的人，系统应该努力把间接的、置信度不高的关联也翻出来 ——
-即使会多几条噪声，也比漏掉强。这是**产品取向**，不是纯技术优化，
-所以阈值放宽只在 attention 高时生效，不影响日常查询的精度。
-
 ### 不做什么
 
 | 不做 | 理由 |
@@ -353,3 +338,51 @@ LLM 会自己猜「用户大概很关注小张吧」——那样 attention 就�
 | attention 变更后重写历史摘要 | 会改 `event_id`，一条记忆裂成两条；要重灌，属另一件事 |
 | attention 自动学习（从交互频次推断） | 先做显式输入；自动推断需要行为数据，目前没有 |
 | 让 attention 影响 `event_id` | 哈希已含 summary，再加 attention 会让幂等更脆 |
+
+### 2026-11-30 · 第①②层实现完成（T1–T7）
+
+**改动**
+
+| 文件 | 内容 |
+|---|---|
+| `services/entity_attention.py` | 新增。表（含 `since`）+ CRUD + `max_attention` + `detail_level` |
+| `core/forget_policy.py` | `ForgetCandidate.attention` + `PROTECT_ATTENTION` + `high_attention` 分桶 |
+| `services/forget_scan.py` | 批量读关注度表（禁 N+1），逐卡取 max |
+| `services/llm_split.py` | 三档提示词，两条切分路径都支持 |
+| `services/raw_quote.py` | `_detail_level_for()`：原文提实体 → 查表 → 传档位 |
+| `entrypoints/admin_http.py` | `/admin/entities/attention` GET/PUT/DELETE |
+| `entrypoints/mcp_stdio.py` | `_tool_attention` + `_text_result` helper |
+| `core/tools.py` | `memory_attention` 工具定义（含 `additionalProperties: false`） |
+
+**新增测试 65 条**：store 26 / api 9 / detail_level 12 / ingest wiring 8 /
+forget 10 / tool 9。全量 **1811 passed**。
+
+### 端到端验证（真实 LLM，同一段 170 字对话）
+
+| 档位 | 条数 | 总字数 | **平均每条** |
+|---|---|---|---|
+| brief | 14 | 145 | **10.4** |
+| normal | 18 | 478 | **26.6** |
+| rich | 10 | 558 | **55.8** |
+
+**rich / brief = 5.39×** —— 高档确实写得更细，提示词被遵守。
+
+**一个值得注意的现象**：rich 档切出的**条数更少**（10 vs 14）。
+因为高档要求写完整段落（含背景/起因/后续），相邻的短事件会被合并进同一段。
+这在语义上是对的（一个完整事件本该包含起因和结果），但意味着：
+**attention 高时，卡的粒度会变粗**。如果以后发现「关注对象的记忆太粗」，
+这是第一个该看的地方。
+
+### 实现中踩的坑
+
+1. **定义顺序**：`_split_once(..., detail_level=DEFAULT_DETAIL_LEVEL)` 在函数定义时
+   就要解析默认值，而常量当时在文件后半 → `NameError`。常量必须先定义。
+2. **占位符与插入点**：往模板字符串里插代码时，`\n` 被解释成真实换行，
+   把字符串提前截断。改文件要用 `edit` 而不是在脚本里拼字符串。
+3. **测试的短路过早**：`_split_once` 对「≤40 字且无换行」直接返回，不调 LLM。
+   测提示词必须给够长的文本，否则截获到 None。
+
+### 第③层当前状态
+
+**blocked**，原因见上面「分期」一节：v2 的图里只有 17.6% 的卡连得上人物。
+前置工作是「按卡补人物/实体抽取」，另起 spec。

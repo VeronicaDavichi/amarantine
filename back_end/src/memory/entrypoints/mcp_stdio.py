@@ -208,11 +208,83 @@ def _tool_whoami(settings: Settings, args: dict[str, Any]) -> dict[str, Any]:
         "isError": False,
     }
 
+def _text_result(text: str, *, is_error: bool = False) -> dict[str, Any]:
+    """纯文本工具结果。
+
+    `memory_attention` 这类「只回一句话」的工具用它，省掉手写
+    `{"content": [{"type": "text", "text": ...}], ...}` 的重复。
+    """
+    out: dict[str, Any] = {
+        "content": [{"type": "text", "text": text}],
+        "isError": is_error,
+    }
+    return out
+
+
+def _tool_attention(settings: Settings, args: dict[str, Any]) -> dict[str, Any]:
+    """`memory_attention`：设置实体关注度（spec 053）。
+
+    ## 三道护栏
+
+    1. **note 必填**：必须写用户原话依据。空 note 直接拒绝 ——
+       逼 LLM 留下可审计的理由，而不是凭感觉设值。
+    2. **记 decided_by="llm"**：人能在管理接口一眼分辨并推翻。
+    3. 值必须落在 0–1，名字不能为空。
+
+    ## 为什么不接受「自动推断」
+
+    attention 会长期影响之后所有记忆的详略。让 LLM 从聊天频次去猜，
+    一旦猜错就污染了整条时间线的记忆粒度，而且很难被发现。
+    所以这里只接受「用户明确表达」这一种来源，由工具的 description 约束。
+    """
+    from memory.services.entity_attention import (
+        AttentionStore,
+        detail_level,
+    )
+    from memory.services.raw_quote import db_path_from_settings
+
+    name = str(args.get("name") or "").strip()
+    note = str(args.get("note") or "").strip()
+    raw_value = args.get("attention")
+
+    if not name:
+        return _text_result("必须给出实体名（name）。")
+    if not note:
+        return _text_result(
+            "note 必填：请写清用户的原话依据（例如「用户说：小张的事多记一点」）。"
+            "没有明确依据就不要设置关注度。"
+        )
+    try:
+        value = float(raw_value)
+    except (TypeError, ValueError):
+        return _text_result(f"attention 必须是 0–1 的数字，收到 {raw_value!r}。")
+    if not 0.0 <= value <= 1.0:
+        return _text_result(f"attention 必须在 0–1 之间，收到 {value}。")
+
+    namespace = settings.MEMORY_NAMESPACE or ""
+    try:
+        store = AttentionStore(db_path_from_settings(settings))
+        got = store.set(namespace, name, value, note=note, decided_by="llm")
+    except Exception as exc:  # noqa: BLE001
+        log.warning("设置关注度失败: %s", exc)
+        return _text_result(f"设置失败：{exc}")
+
+    level = detail_level(got.attention)
+    label = {"brief": "日常（一句话）", "normal": "比较在意（两三句）",
+             "rich": "很在意（完整段落）"}.get(level, level)
+    return _text_result(
+        f"已把「{got.name}」的关注度设为 {got.attention:.2f}（{label}）。\n"
+        f"依据：{got.note}\n"
+        "注意：只影响**之后**新写入的记忆，早期已经记下的卡片保持原样（刻意的）。"
+    )
+
+
 HANDLERS = {
     "memory_recall": _tool_recall,
     "memory_remember": _tool_remember,
     "memory_forget": _tool_forget,
     "memory_whoami": _tool_whoami,
+    "memory_attention": _tool_attention,
     "memory_feedback": _tool_feedback,
 }
 

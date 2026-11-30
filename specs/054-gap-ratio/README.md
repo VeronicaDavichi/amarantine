@@ -1,5 +1,5 @@
 ---
-status: draft
+status: complete
 created: 2026-11-27
 priority: critical
 tags:
@@ -8,7 +8,15 @@ tags:
 - quality
 - bugfix
 created_at: 2026-11-27T07:03:54.115369800Z
-updated_at: 2026-11-27T07:04:03.871629731Z
+updated_at: 2026-11-30T01:16:26.325009820Z
+completed_at: 2026-11-30T01:16:26.325009820Z
+transitions:
+- status: planned
+  at: 2026-11-30T01:16:26.015122494Z
+- status: in-progress
+  at: 2026-11-30T01:16:26.179855131Z
+- status: complete
+  at: 2026-11-30T01:16:26.325009820Z
 ---
 # 断崖阈值与 RRF 分数尺度不匹配，把材料截到 1-2 条
 
@@ -97,8 +105,8 @@ RECALL_GAP_RATIO: float = 0.35   # 原 0.15
 - [x] T2 单 seed 扫描 gap_ratio（0.15/0.25/0.35/0.5/0.7/关闭）
 - [x] T3 三 seed 交叉验证 0.15 vs 0.35
 - [x] T4 改默认值 `RECALL_GAP_RATIO: 0.15 → 0.35` 并写清依据
-- [ ] T5 文档：user-manual 提「召回材料条数」可调；config-reference 重新生成
-- [ ] T6 回归：全量测试 + 确认 `hit@10` 不再恒等于 `hit@5`
+- [x] T5 文档：user-manual「召回给多少条材料」一节 + config-reference 重新生成（101 项）
+- [x] T6 回归：全量 1737 passed；v2 + 原文 BM25 实测 hit@10 0.967 > hit@5 0.933（不再恒等）
 
 ## Test
 

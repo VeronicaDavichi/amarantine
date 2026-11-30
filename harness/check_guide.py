@@ -125,6 +125,9 @@ def main() -> int:
         "CAPABILITY_ALIASES",
         # 非配置项：spec 052 的代码常量（向量文本上限，属实现细节不是用户开关）
         "VECTOR_MAX_CHARS",
+        # 非配置项：spec 053 的三档边界常量（改代码，不是 env 开关）
+        "TIER_LOW",
+        "TIER_HIGH",
     }
     unknown = [v for v in unknown if v not in allowed_extra]
     for v in unknown:
