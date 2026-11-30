@@ -81,7 +81,7 @@ Weaviate 的 `entity_names` 是 `text[]`，支持 `ContainsAny`，
 MCP 工具的护栏与 `memory_attention` 同级但更严：屏蔽比调 attention 更狠
 （调错了用户真的看不到内容），description 只允许「用户明确说不想再看到」。
 
-## 实测（真实数据，namespace `qq-505456846-v2`，目标「海嗣」）
+## 实测（真实数据，namespace `qq-10000000001-v2`，目标「海嗣」）
 
 | 阶段 | 「海嗣最近怎么样」材料数 | 含「海嗣」 | 事实层卡数 |
 |---|---|---|---|

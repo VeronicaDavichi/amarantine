@@ -9,7 +9,7 @@
 
 ## 用真实数据
 
-namespace `qq-505456846-v2`，人名「海嗣」（图上 137 张卡）。
+namespace `qq-10000000001-v2`，人名「海嗣」（图上 137 张卡）。
 **只动屏蔽表，不动任何卡** —— 这正是本功能的设计（检索时过滤）。
 验证完必须解除，否则会影响 MCP 的日常召回。
 """
@@ -29,7 +29,7 @@ from memory.services.local_paths import load_settings_from_project  # noqa: E402
 from memory.services.recall import recall  # noqa: E402
 from memory.services.weaviate_store import WeaviateStore  # noqa: E402
 
-NS = "qq-505456846-v2"
+NS = "qq-10000000001-v2"
 TARGET = "海嗣"
 QUERIES = ["海嗣最近怎么样", "关于海嗣的事", "上厕所不冲厕所", "猫猫糕"]
 
