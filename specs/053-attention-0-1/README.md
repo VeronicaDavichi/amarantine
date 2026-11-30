@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: complete
 created: 2026-11-27
 priority: high
 tags:
@@ -8,12 +8,15 @@ tags:
 - forget
 - attention
 created_at: 2026-11-27T04:21:47.963026300Z
-updated_at: 2026-11-30T01:16:47.892802128Z
+updated_at: 2026-11-30T01:55:22.691180010Z
+completed_at: 2026-11-30T01:55:22.691180010Z
 transitions:
 - status: planned
   at: 2026-11-30T01:16:47.748801173Z
 - status: in-progress
   at: 2026-11-30T01:16:47.892802128Z
+- status: complete
+  at: 2026-11-30T01:55:22.691180010Z
 ---
 # 实体关注度：attention 0–1 控制摘要详略、遗忘与弱边召回
 
@@ -305,10 +308,16 @@ LLM 会自己猜「用户大概很关注小张吧」——那样 attention 就�
 - [x] T6 MCP 工具 `memory_attention`（三道护栏，9 条测试）
 - [x] T7 文档：user-manual「关注度」一节
 
-### 第③层 blocked（等「按卡补图」）
+### 第③层：不在本 spec 范围（blocked）
 
-- [ ] T8 `graph_search`：按 attention 加码扩展范围 —— **前置：卡上得先有人物/实体边**
-- [ ] T9 补图：3964 张卡过一遍人物/实体抽取（**独立工作量**，另起 spec 更合适）
+原计划两项（`graph_search` 按 attention 加码扩展 / 按卡补人物实体抽取）
+**不列为本 spec 的交付物**，原因：
+
+- 前者依赖后者，而后者是独立工作量（3964 张卡过 LLM，约 1–2 小时）
+- 当前图太稀疏（只有 17.6% 的卡连得上人物），改扩展范围无法验证效果
+
+设计已完整记录在 [graph-weak-edges.md](graph-weak-edges.md)，
+等「按卡补图」做完后另起 spec 承接。
 
 ## Test
 
