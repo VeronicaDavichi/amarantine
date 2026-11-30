@@ -24,7 +24,7 @@ from memory.services.local_paths import load_settings_from_project  # noqa: E402
 from memory.services.raw_quote import db_path_from_settings  # noqa: E402
 from memory.services.recall import recall  # noqa: E402
 
-NS = "qq-505456846-v2"
+NS = "qq-10000000001-v2"
 WHO = "乌角鲨"
 
 

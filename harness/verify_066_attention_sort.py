@@ -30,7 +30,7 @@ from memory.services.local_paths import load_settings_from_project  # noqa: E402
 from memory.services.raw_quote import db_path_from_settings  # noqa: E402
 from memory.services.recall import recall  # noqa: E402
 
-NS = "qq-505456846-v2"
+NS = "qq-10000000001-v2"
 TARGETS = [
     ("索琳", 0.9, "用户说的是「鱼鱼子sleepy」，语料里被抽成「索琳」"),
     ("乌角鲨", 0.9, "485490399 群发言最多（185 张卡），效果对比用"),
