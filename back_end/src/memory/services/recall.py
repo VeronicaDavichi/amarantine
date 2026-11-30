@@ -354,7 +354,10 @@ def recall(
                                             if date_range else 0.0
                                         ),
                                         "date_range": _range_dict(date_range),
-                                        "errors": errors,
+                                        # `errors` 在后面的多路召回处才累积，
+                                        # 这里列表模式还没跑到那儿 —— 用空列表，
+                                        # 保持 trace 键集一致（否则 KeyError）。
+                                        "errors": [],
                                         "list_mode": True,
                                         "list_days": _days,
                                         "list_materials": len(_mats),

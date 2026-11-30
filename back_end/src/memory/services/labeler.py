@@ -1172,7 +1172,10 @@ def load_entity_dictionary(
     added = 0
     for raw, tag in tagged:
         name = _strip_leading_conj((raw or "").strip())
-        if len(name) < MIN_PERSON_LEN or len(name) > 8:
+        # 长度上限 8 太严：`鱼鱼子sleepy`（4 汉字 + 6 字母 = 10 字符）
+        # 这类中英混合昵称会被跳过，于是永远进不了词典、永远抽不出来。
+        # 放到 16 能覆盖绝大多数 QQ 昵称，同时仍能挡住误抓的长句片段。
+        if len(name) < MIN_PERSON_LEN or len(name) > 16:
             continue
         if name in _DICT_LOADED or name in _STOP_ENTITIES:
             continue
@@ -1274,6 +1277,22 @@ def bootstrap_dictionary(
     from memory.services.weaviate_store import WeaviateStore
 
     freq: dict[str, int] = {}
+
+    # spec 066 延伸：attention 表里的名字是**用户亲手给的「这是人名」声明**，
+    # 必须作为词典来源 —— 否则新人名永远抽不出来（jieba 会把它切碎），
+    # 于是「设了 attention 但永远没有卡涉及她」的死锁。
+    #
+    # 给一个足够高的频次（10）保证它进 persons 而不是被当 placeholder。
+    try:
+        from memory.services.entity_attention import AttentionStore
+        from memory.services.raw_quote import db_path_from_settings
+
+        for a in AttentionStore(db_path_from_settings(settings)).list_all(namespace):
+            if a.name:
+                freq[a.name] = max(freq.get(a.name, 0), 10)
+    except Exception as exc:  # noqa: BLE001 - 表不可用不该阻断引导
+        logger.debug("bootstrap: 读 attention 表失败: %s", exc)
+
     store = WeaviateStore(settings)
     try:
         for ns in [namespace, *[n for n in (extra_namespaces or ()) if n and n != namespace]]:
