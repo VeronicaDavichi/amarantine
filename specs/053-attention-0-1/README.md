@@ -160,8 +160,9 @@ max 至少不会漏掉"真的在讲他"的情况。副作用表现为**多记了
 
 ### `attention=0` 与「未配置」不做区分
 
-两者都进低档。「不想让他出现」不是 attention 的职责 —— 那是
-`entity_suppress`（spec 044）。避免有人把 attention=0 当屏蔽用。
+两者都进低档。「不想让他出现」不是 attention 的职责 —— 而且目前
+**没有**屏蔽某人的功能（`entity_suppress` 是 spec 044 的分词碎片自动修复，
+不是用户入口，见 spec 061）。避免有人把 attention=0 当屏蔽用。
 
 ### 两条切分路径都要支持
 
@@ -300,14 +301,8 @@ LLM 会自己猜「用户大概很关注小张吧」——那样 attention 就�
 
 ### 第③层：不在本 spec 范围（blocked）
 
-原计划两项（`graph_search` 按 attention 加码扩展 / 按卡补人物实体抽取）
-**不列为本 spec 的交付物**，原因：
-
-- 前者依赖后者，而后者是独立工作量（3964 张卡过 LLM，约 1–2 小时）
-- 当前图太稀疏（只有 17.6% 的卡连得上人物），改扩展范围无法验证效果
-
-设计已完整记录在 [graph-weak-edges.md](graph-weak-edges.md)，
-等「按卡补图」做完后另起 spec 承接。
+`graph_search` 加码扩展依赖「按卡补人物抽取」，而后者是独立工作量。
+设计完整记录在 [graph-weak-edges.md](graph-weak-edges.md)，另起 spec 承接。
 
 ## Test
 

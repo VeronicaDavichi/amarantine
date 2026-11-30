@@ -25,7 +25,7 @@ sys.path.insert(0, "/mnt/e/PycharmProjects/amarantine/back_end/src")
 sys.stdout.reconfigure(encoding="utf-8")
 
 BASE = "http://127.0.0.1:8799"
-PIC = pathlib.Path("/mnt/d/TencentData/Chats/Tencent Files/505456846/nt_qq/nt_data/Pic")
+PIC = pathlib.Path("/mnt/d/TencentData/Chats/Tencent Files/10000000001/nt_qq/nt_data/Pic")
 
 
 def token() -> str:
