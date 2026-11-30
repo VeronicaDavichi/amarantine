@@ -273,6 +273,106 @@ def recall(
         return _with_trace(result, trace_store=trace_store, namespace=namespace, query=query)
 
     try:
+        # 1.9) 列表模式（spec 064）：把「最近有什么重要的事」当列表查询
+        #
+        # **位置在 embedding 之前**：这类查询按「时间 + 重要性」排，
+        # 与 query 语义无关，不需要 query 向量。
+        # 放这儿还顺带解决一件事：embedding 服务挂掉时，
+        # 「最近有什么」仍然能答（不该因向量故障就失明）。
+        #
+        # **为什么不能在多路召回之后分流**：那时已经付了 embedding +
+        # 四路检索的代价，而且返回的是字面巧合的噪声（spec 063 实测
+        # 25–53 条全不相干）。
+        list_trace: dict[str, Any] = {"list_mode": False}
+        if getattr(settings, "LIST_MODE_ENABLED", False):
+            try:
+                from memory.services.list_recall import (
+                    detect_list_intent,
+                    has_time_word,
+                    list_recent,
+                )
+
+                # 快速筛：绝大多数 query 不含时间词，零成本跳过
+                if has_time_word(query):
+                    # **不要在这里 import `extract_entities`** ——
+                    # 函数内的 import 会让它变成局部变量，遮蔽模块级同名符号，
+                    # 于是第 367 行（多路扇出前）报 UnboundLocalError，
+                    # 所有召回全挂。模块级已导入（见文件头部）。
+                    _q_ents: list[Any] = []
+                    try:
+                        _q_ents = extract_entities(query) or []
+                    except Exception:  # noqa: BLE001 - 抽不出来按列表处理
+                        _q_ents = []
+                    _days = detect_list_intent(
+                        query,
+                        has_entity=bool(_q_ents),
+                        default_days=int(getattr(
+                            settings, "LIST_MODE_DEFAULT_DAYS", 30)),
+                    )
+                    if _days is not None:
+                        _rows = list_recent(
+                            namespace=namespace,
+                            days=_days,
+                            limit=int(getattr(settings, "LIST_MODE_LIMIT", 20)),
+                            settings=settings,
+                        )
+                        if _rows:
+                            _mats = [
+                                {
+                                    "event_id": r["event_id"],
+                                    "summary": r.get("summary"),
+                                    "date_start": r.get("date_start"),
+                                    "importance": r.get("importance"),
+                                    "pinned": False,
+                                    "unresolved": [],
+                                    "score": r["score"],
+                                    "tokens": _estimate_tokens(
+                                        str(r.get("summary") or "")),
+                                    "forced": False,
+                                }
+                                for r in _rows
+                            ]
+                            logger.info(
+                                "列表模式命中 | 回看 %d 天 | %d 条",
+                                _days, len(_mats),
+                            )
+                            return _finish(
+                                RecallResult(
+                                    materials=_mats,
+                                    degraded=False,
+                                    partial=False,
+                                    trace={
+                                        # **结构必须与常规路径一致** ——
+                                        # trace 是契约，任何 return 点缺键
+                                        # 都会让调用方在特定 query 上崩
+                                        # （踩过：列表模式漏了 time_unresolved，
+                                        # test_time_confidence 三条 KeyError）
+                                        "empty_reason": None,
+                                        "time_unresolved": time_unresolved,
+                                        "time_confidence": (
+                                            date_range.confidence
+                                            if date_range else 0.0
+                                        ),
+                                        "date_range": _range_dict(date_range),
+                                        "errors": errors,
+                                        "list_mode": True,
+                                        "list_days": _days,
+                                        "list_materials": len(_mats),
+                                        "top_k_decision": {
+                                            "k": len(_mats),
+                                            "reason": "list_mode",
+                                        },
+                                        "channels": {},
+                                    },
+                                )
+                            )
+                        list_trace = {"list_mode": True, "list_days": _days,
+                                      "list_materials": 0, "list_empty": True}
+            except Exception as exc:  # noqa: BLE001 - 增强项，失败走常规召回
+                logger.warning("列表模式失败（退回常规召回）: %s", exc)
+                list_trace = {"list_mode": False,
+                              "list_error": type(exc).__name__}
+
         # 2) query 向量（事实源挂 → 503，不是空结果）
         encode = embedder or _default_embedder
         try:

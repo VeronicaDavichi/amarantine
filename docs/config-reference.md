@@ -1,6 +1,6 @@
 # 配置项参考
 
-由 `harness/gen_config_doc.py` 从 `back_end/config.py` 自动生成，共 **103** 项。
+由 `harness/gen_config_doc.py` 从 `back_end/config.py` 自动生成，共 **106** 项。
 
 > **注释为空的项表示源码里没写说明** —— 不是这里漏了。
 > 修改任何一项前先读对应 spec；标「不要改」的项改动会破坏数据一致性。
@@ -125,7 +125,7 @@
 |---|---|---|
 | `CONTEXT_TOKEN_BUDGET` | `3000` |  |
 
-## 其他（53 项）
+## 其他（56 项）
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
@@ -160,6 +160,9 @@
 | `LABEL_DUAL_RUN_JACCARD` | `0.8` |  |
 | `LABEL_LLM_TEMP` | `0.2` |  |
 | `LABEL_REVIEW_BATCH` | `50` |  |
+| `LIST_MODE_DEFAULT_DAYS` | `30` | : 兜底回看天数（query 里的时间词会覆盖它：上个月=60/最近=30/这两天=3） |
+| `LIST_MODE_ENABLED` | `True` | ---------- 列表模式（spec 064）----------；；「最近有什么重要的事」这类 query **不是相似度查询，是列表查询**。；用相似度去答它，会返回 25-53 条噪声（spec 063 实测：；「我记得有件事想不起来了」→「往汐说这名字除了主人，别人叫不起来」）。；；判据：含时间词 + 含泛问词 + **不含可识别实体**。；一旦有实体（「最近 AI 怎么样」）就还是精确查询。 |
+| `LIST_MODE_LIMIT` | `20` | : 列表模式最多给几条 |
 | `LOG_FILE` | `'logs/memory.log'` |  |
 | `LOG_FORMAT` | `'text'` | 日志格式：text（默认，人读）或 json（一行一对象，便于采集） |
 | `LOG_LEVEL` | `'INFO'` |  |

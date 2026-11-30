@@ -48,7 +48,7 @@ sys.path.insert(0, "/mnt/e/PycharmProjects/amarantine/back_end/src")
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="主题/相关性提问基准集")
-    ap.add_argument("--namespace", default="qq-505456846-v2")
+    ap.add_argument("--namespace", default="qq-10000000001-v2")
     ap.add_argument("--min-cards", type=int, default=8)
     ap.add_argument("--top", type=int, default=10)
     ap.add_argument("--max-targets", type=int, default=200)

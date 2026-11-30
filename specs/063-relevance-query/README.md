@@ -34,7 +34,7 @@ transitions:
 新建 `harness/eval_topic_query.py`。主题 = 图上非 Person 的 Entity，
 目标卡 = `entity_names` 含该主题。
 
-实测（namespace `qq-505456846-v2`，4 个主题 × 3 种问法）：
+实测（namespace `qq-10000000001-v2`，4 个主题 × 3 种问法）：
 
 | 问法 | precision | recall |
 |---|---|---|
