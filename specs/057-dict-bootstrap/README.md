@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: complete
 created: 2026-11-30
 priority: critical
 tags:
@@ -8,12 +8,15 @@ tags:
 - labeler
 - entity
 created_at: 2026-11-30T02:06:30.604935Z
-updated_at: 2026-11-30T02:06:55.568695993Z
+updated_at: 2026-11-30T02:20:35.315808085Z
+completed_at: 2026-11-30T02:20:35.315808085Z
 transitions:
 - status: planned
   at: 2026-11-30T02:06:55.410958338Z
 - status: in-progress
   at: 2026-11-30T02:06:55.568695993Z
+- status: complete
+  at: 2026-11-30T02:20:35.315808085Z
 ---
 # 图稀疏的真正原因：词典冷启动死锁 + 已知人名被误标成非人
 
