@@ -156,6 +156,18 @@ class Settings(BaseSettings):
     #
     # 判据：含时间词 + 含泛问词 + **不含可识别实体**。
     # 一旦有实体（「最近 AI 怎么样」）就还是精确查询。
+    # ---------- 情绪强度打标（spec 066）----------
+    #
+    # 打标时让 LLM 判「这段话有多激动」（0–1 观察，不是「这件事多重要」）。
+    # 它经现有公式转成 importance：`0.5 + EMOTION_BOOST(0.15) × 强度`。
+    #
+    # **为什么是 emotion 而不是 importance 分值**：ADR 第 413 行怀疑的是
+    # 「LLM 给自己打重要性分数」（缺全局参照、两次不一致、被「说得多」污染）。
+    # 而「情绪激不激烈」是相对客观的观察，判据明确（脏话/感叹/极端词）。
+    #
+    # 关掉时 behavior 与改造前一致：情绪全 0，importance 全是 0.5。
+    EMOTION_LABEL_ENABLED: bool = True
+
     LIST_MODE_ENABLED: bool = True
     #: 兜底回看天数（query 里的时间词会覆盖它：上个月=60/最近=30/这两天=3）
     LIST_MODE_DEFAULT_DAYS: int = 30

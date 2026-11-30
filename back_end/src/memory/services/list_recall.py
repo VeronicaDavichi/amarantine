@@ -157,8 +157,25 @@ def _as_date(raw: Any) -> date | None:
         return None
 
 
-def score_row(row: dict, *, today: date, half_life_days: float = 180.0) -> float:
-    """列表模式的排序分：`freshness × (0.5 + 0.5 × importance)`。
+def score_row(
+    row: dict,
+    *,
+    today: date,
+    half_life_days: float = 180.0,
+    attention: float | None = None,
+) -> float:
+    """列表模式的排序分：`freshness × (0.5 + 0.5 × attention)`。
+
+    ## 为什么用 attention 而不是 importance（spec 066）
+
+    用户的类比：importance 是「老师上课你用力记笔记，但你未必记得」，
+    attention 是「你本身就很在意，随口就能说出来」。
+
+    列表模式问的是「我随口能想起什么」—— 那是 **attention** 的领域。
+    importance 在这里没有意义（它代表「我记了笔记」，不代表「我想得起」）。
+
+    没配 attention（`None`）时退回 importance —— 保持与改造前一致，
+    不会因为「还没开始用 attention」就变差。
 
     没有 relevance —— 用户没说想找什么，相关性无意义。
     """
@@ -167,11 +184,14 @@ def score_row(row: dict, *, today: date, half_life_days: float = 180.0) -> float
     day = _as_date(row.get("date_start")) or today
     age = max(0, (today - day).days)
     fresh = freshness(age, half_life_days=half_life_days)
-    try:
-        imp = float(row.get("importance") or 0.0)
-    except (TypeError, ValueError):
-        imp = 0.0
-    base = fresh * (0.5 + 0.5 * max(0.0, min(1.0, imp)))
+    if attention is not None:
+        driver = float(attention)
+    else:
+        try:
+            driver = float(row.get("importance") or 0.0)
+        except (TypeError, ValueError):
+            driver = 0.0
+    base = fresh * (0.5 + 0.5 * max(0.0, min(1.0, driver)))
     # 同天内 importance 往往相同（实测最近 60 天 500 张全是 0.5），
     # 只剩两个「重要性」硬信号能提供区分度：钉住 / 未解决。
     if row.get("pinned"):
@@ -221,7 +241,8 @@ def list_recent(
             "query { Get { "
             f"{COLLECTION}(limit: {int(max(limit * 10, 200))}, where: {where}, "
             'sort: [{path: ["date_start"], order: desc}]) '
-            "{ event_id date_start importance summary pinned unresolved } } }"
+            "{ event_id date_start importance summary pinned unresolved "
+            "entity_names } } }"
         )
         data = st._graphql(query)
         rows = (data.get("Get") or {}).get(COLLECTION) or []
@@ -235,8 +256,30 @@ def list_recent(
             except Exception:  # noqa: BLE001
                 pass
 
+    # spec 066：批量取关注度（一张卡取它实体里最高的）。
+    # 与 `_detail_level_for` / `forget_scan` 用同一套「取 max」语义。
+    att_map: dict[str, float] = {}
+    try:
+        from memory.services.entity_attention import AttentionStore
+
+        for a in AttentionStore(
+                __import__("memory.services.raw_quote", fromlist=["x"])
+                .db_path_from_settings(settings)).list_all(namespace):
+            if a.name:
+                att_map[a.name] = a.attention
+    except Exception as exc:  # noqa: BLE001 - 关注度表不可用就退回 importance
+        logger.debug("列表模式取关注度失败（退回 importance）: %s", exc)
+
+    def _att_of(row: dict) -> float | None:
+        if not att_map:
+            return None
+        names = [str(n) for n in (row.get("entity_names") or []) if n]
+        if not names:
+            return None
+        return max((att_map.get(n, 0.0) for n in names), default=0.0)
+
     scored = [
-        {**r, "score": score_row(r, today=now)}
+        {**r, "score": score_row(r, today=now, attention=_att_of(r))}
         for r in rows
         if r.get("event_id")
     ]

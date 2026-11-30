@@ -20,7 +20,7 @@ transitions:
 
 **用户要求查「importance 全是 0.5」。结论：不是打标不准，是根本没打。**
 
-### 证据链（全库，namespace `qq-505456846-v2`）
+### 证据链（全库，namespace `qq-10000000001-v2`）
 
 ```
 Aggregate: importance { count: 3964, minimum: 0.5, maximum: 0.5, mean: 0.5 }

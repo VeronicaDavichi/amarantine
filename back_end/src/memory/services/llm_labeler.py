@@ -57,13 +57,20 @@ _SYSTEM = """你是事件打标器。给定一句话，选出它属于哪些类�
   - verb 用动词原形，不要带时态助词（`确定了` → `确定`）
   - patient 是这个动作的对象，可以是人或物，没有就填 null
   - 一句话有多个动作时全部列出，最外层那个 primary=true，其余 false
+- 同时判断这段话的**情绪唤醒度** `emotion_intensity`（0–1 的小数）
+  - 这是「说话的人有多激动」，**不是「这件事有多重要」**
+  - 0.0–0.2 平静陈述、0.3–0.5 有明显态度（抱怨/称赞/调侃）、
+    0.6–0.8 强烈情绪（生气/兴奋/害怕/厌恶）、0.9+ 极端（爆发/崩溃/狂喜）
+  - 判据看**表达方式**：脏话、感叹号、程度副词（超级/特别/离谱）、
+    重复、极端评价。**不要**因为「这是件大事」就给高值
 - 只输出 JSON，不要解释
 
 输出格式：
 {"types": ["decision", "work"],
  "entities": [{"name": "项目A", "kind": "topic"}],
  "actions": [{"verb": "决定", "patient": "项目A", "primary": true},
-             {"verb": "延期", "patient": "项目A", "primary": false}]}"""
+             {"verb": "延期", "patient": "项目A", "primary": false}],
+ "emotion_intensity": 0.4}"""
 
 #: 一个事件最多保留几个动作（与规则层一致，防止长文本把图打散）
 MAX_LLM_ACTIONS = 5
@@ -105,6 +112,109 @@ def jaccard(a: list[str], b: list[str]) -> float:
     if not sa or not sb:
         return 0.0
     return len(sa & sb) / len(sa | sb)
+
+
+#: 批量判情绪的提示词。**不复用打标那套** —— 那个的输出参与 double-run 复核
+#: 与 event_id，加字段会牵动幂等；这个是独立旁路。
+_EMOTION_SYSTEM = """你是情绪强度判定器。给定若干条事件摘要，判断**说这话的人有多激动**。
+
+规则：
+- 输出 0–1 的小数，**不是「这件事有多重要」**
+- 0.0–0.2 平静陈述（「小张说明天开会」）
+- 0.3–0.5 有明显态度（抱怨/称赞/调侃）
+- 0.6–0.8 强烈情绪（生气/兴奋/害怕/厌恶）
+- 0.9+ 极端（爆发/崩溃/狂喜）
+- 判据看**表达方式**：脏话、感叹、程度副词（超级/特别/离谱）、
+  重复、极端评价。**不要**因为「这是件大事」就给高值
+- 输出 JSON 数组，长度必须等于输入条数，顺序对应
+- 只输出数组，不要解释
+
+输出格式：[0.1, 0.7, 0.2]"""
+
+#: 一次最多判多少条（防止输出太长被截断）
+MAX_EMOTION_BATCH = 20
+
+
+def label_emotions_batch(
+    summaries: list[str],
+    settings: Any,
+    *,
+    client: Any | None = None,
+    timeout_s: float | None = None,
+) -> list[float]:
+    """一次调用给一批摘要判情绪强度。
+
+    Args:
+        summaries: 摘要列表。
+
+    Returns:
+        与输入等长的 `0–1` 列表。**任何失败返回全 0**（不影响写卡）——
+        情绪是 importance 的加成项，拿不到就是不加成，与现状一致。
+    """
+    import json as _json
+
+    from memory.services.llm import LLMError, chat
+
+    items = [str(x or "").strip() for x in (summaries or [])][:MAX_EMOTION_BATCH]
+    if not items:
+        return []
+    if not getattr(settings, "EMOTION_LABEL_ENABLED", True):
+        return [0.0] * len(items)
+
+    lines = "\n".join(f"{i}. {s[:120]}" for i, s in enumerate(items, 1))
+    prompt = f"判断下面 {len(items)} 条摘要的情绪强度：\n{lines}"
+    try:
+        raw = chat(
+            [{"role": "user", "content": prompt}],
+            settings,
+            system=_EMOTION_SYSTEM,
+            # 与视觉概括同一个坑：带 thinking 的模型会把思考算进 max_tokens，
+            # 给小了会「想完没额度输出」→ 空返回。这里最多少量输出，给足。
+            max_tokens=1200,
+            client=client,
+            timeout_s=timeout_s,
+        )
+    except LLMError as exc:
+        logger.warning("批量判情绪失败（按 0 处理）: %s", exc)
+        return [0.0] * len(items)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("批量判情绪异常（按 0 处理）: %s", type(exc).__name__)
+        return [0.0] * len(items)
+
+    values = _parse_float_array(raw)
+    if len(values) != len(items):
+        logger.warning(
+            "批量判情绪条数不符（要 %d 得 %d），按 0 处理",
+            len(items), len(values),
+        )
+        return [0.0] * len(items)
+    return [max(0.0, min(1.0, v)) for v in values]
+
+
+def _parse_float_array(raw: str) -> list[float]:
+    """从模型输出里抠出浮点数组。容错：模型可能包了 ```json 或加了说明。"""
+    import json as _json
+    import re as _re
+
+    text = (raw or "").strip()
+    if not text:
+        return []
+    # 先直接试
+    try:
+        got = _json.loads(text)
+        if isinstance(got, list):
+            return [float(x) for x in got]
+    except (ValueError, TypeError):
+        pass
+    # 退一步：找第一个 [...] 块
+    m = _re.search(r"\[[^\]]*\]", text, _re.S)
+    if not m:
+        return []
+    try:
+        got = _json.loads(m.group(0))
+        return [float(x) for x in got] if isinstance(got, list) else []
+    except (ValueError, TypeError):
+        return []
 
 
 def compare_labels(

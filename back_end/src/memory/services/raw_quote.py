@@ -939,6 +939,22 @@ def run_ingest(
         logger.warning("ingest %s | job=%s", msg, job_id)
         outcome.errors.append(msg)
 
+    # spec 066：批量判情绪（一次 LLM 调用给整批，**不逐条**）
+    #
+    # 位置必须在循环之前 —— `remember_event` 的 guards 在第 3 步就要用
+    # emotion，而它的 LLM 打标在第 4 步，顺序冲突。为不动那段核心流程，
+    # 改成「调用方先批量判、再逐条传」。
+    #
+    # **失败全 0**：情绪是 importance 的加成项，拿不到就是不加成，
+    # 与现状（全是 0）一致，不影响写卡。
+    emotions: list[float] = []
+    try:
+        from memory.services.llm_labeler import label_emotions_batch
+
+        emotions = label_emotions_batch([e.summary for e in events], settings)
+    except Exception as exc:  # noqa: BLE001 - 旁路信号，失败按 0
+        logger.debug("批量判情绪失败（按 0）: %s", exc)
+
     created_ids: list[str] = []
     for idx, event in enumerate(events):
         try:
@@ -954,6 +970,11 @@ def run_ingest(
                 # 只挂这张卡自己的原文（spec 055）。整批挂会让每卡 30 条、
                 # 话题混在一起，摘要/向量/BM25 三条路全被稀释。
                 raw_quote_ids=quotes_for_event(event, quote_ids, len(usable)),
+                # spec 066：情绪强度进 importance 的加成项
+                # （importance = 0.5 + EMOTION_BOOST × emotion）。
+                # 注意这是**观察**（这段话有多激动），不是「这件事多重要」——
+                # ADR 怀疑的是后者。
+                emotion_intensity=emotions[idx] if idx < len(emotions) else 0.0,
             )
             outcome.events_created += 1
             if getattr(result, "event_id", None):

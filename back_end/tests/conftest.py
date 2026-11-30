@@ -70,3 +70,24 @@ def _isolate_intent_log(tmp_path, monkeypatch):
 
     monkeypatch.setattr(rmod, "_intent_store", _fake)
     yield store
+
+@pytest.fixture(autouse=True)
+def _disable_emotion_llm(monkeypatch):
+    """测试里禁止情绪打标真调 LLM。
+
+    `run_ingest` 每批会调一次 `label_emotions_batch`。测试环境常无可用 LLM，
+    每个走 ingest 的测试都要等 180 秒超时 —— 实测全量从 3.5 分钟涨到 30+ 分钟。
+
+    patch 成返回空列表 = 所有 emotion 是 0 = 与改造前（importance 全 0.5）一致。
+    **不影响** `_parse_float_array` 这类纯函数测试。
+    """
+    try:
+        from memory.services import llm_labeler
+
+        monkeypatch.setattr(
+            llm_labeler, "label_emotions_batch",
+            lambda *a, **kw: [],
+        )
+    except Exception:  # noqa: BLE001 - 模块没装也不该让收集失败
+        pass
+    yield
