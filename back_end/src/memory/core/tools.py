@@ -153,6 +153,40 @@ TOOLS: dict[str, dict[str, Any]] = {
             "additionalProperties": False,
         },
     },
+    "memory_block": {
+        "name": "memory_block",
+        "description": (
+            "屏蔽某人/某事物：**它的事不再出现在召回结果里**。"
+            "\n\n**不删历史** —— 事实层完整保留，解除后立刻回来。"
+            "这与 `memory_forget` 不同：那个是软删单条（事实层也不再用）。"
+            "\n\n**只在这些情况下调用**：用户明确说不想再看到某人/某事"
+            "（「别再提他了」「我不想再看到这个人的事」「把他屏蔽掉」）。"
+            "\n**绝对不要**因为「用户好像不喜欢某人」就自己猜着屏蔽 —— "
+            "被屏蔽的内容用户真的会看不到，猜错等于帮他丢记忆。"
+            "\n\n想解除用 `action=unblock`。想看当前名单用 `action=list`。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["block", "unblock", "list"],
+                    "description": "block=屏蔽，unblock=解除，list=查看名单",
+                    "default": "block",
+                },
+                "name": {
+                    "type": "string",
+                    "description": "实体名（action=block/unblock 时必填）",
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "屏蔽原因（可空，便于日后回顾）",
+                },
+            },
+            "required": [],
+            "additionalProperties": False,
+        },
+    },
     "memory_attention": {
         "name": "memory_attention",
         "description": (

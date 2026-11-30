@@ -615,6 +615,62 @@ class WeaviateStore:
 
     # ---------- 全量列举（M5 管理接口用） ----------
 
+    def event_ids_with_entities(
+        self, namespace: str, names: Any, *, limit: int = 5000
+    ) -> set[str]:
+        """哪些卡涉及这些实体名（spec 062 屏蔽过滤用）。
+
+        ## 为什么在数据库层过滤
+
+        Weaviate 的 `entity_names` 是 `text[]`，支持 `ContainsAny`：
+        一次查询就能拿到全部涉及的卡，而不是把候选回传后再逐个查
+        （那是 N 次 IO）。**实测含单个名字的卡可达 125 张**。
+
+        ## 两个踩过的坑（都在这段代码里修掉了）
+
+        1. **`_graphql()` 返回的已经是 `data` 部分** —— 再写
+           `body.get("data")` 会永远拿到 None，返回 0 条且**不报错**。
+           静默失效比报错更难发现（实测时它让「屏蔽验证」看起来像通过了，
+           因为「含目标名字的卡」本身就是空集）。
+        2. **必须带 `is_deleted: false`** —— 与 `_where_graphql()` 的
+           既有过滤一致，否则会把软删的卡也算进来。
+
+        Args:
+            namespace: 域。
+            names: 实体名列表（空则返回空集，不发请求）。
+            limit: 上限（兜底）。
+
+        Returns:
+            卡 id 集合。**失败返回空集** —— 屏蔽是增强，不能拖垮召回。
+        """
+        picked = [str(n).strip() for n in (names or ()) if str(n or "").strip()]
+        if not picked:
+            return set()
+        # 名字要过 json.dumps：里面有引号/反斜杠时手拼会破语法
+        quoted = ", ".join(json.dumps(n, ensure_ascii=False) for n in picked)
+        where = (
+            "{operator: And, operands: ["
+            '{path: ["namespace"], operator: Equal, valueText: '
+            + json.dumps(namespace, ensure_ascii=False) + "},"
+            '{path: ["is_deleted"], operator: Equal, valueBoolean: false},'
+            '{path: ["entity_names"], operator: ContainsAny, valueText: ['
+            + quoted + "]}"
+            "]}"
+        )
+        query = (
+            "query { Get { "
+            f"{COLLECTION}(limit: {int(limit)}, where: {where}) "
+            "{ event_id } } }"
+        )
+        try:
+            data = self._graphql(query)
+        except WeaviateStoreError as exc:
+            logger.warning("按实体名查卡失败（屏蔽不生效）: %s", exc)
+            return set()
+        # **`_graphql` 返回的已经是 data**，不要再 .get("data")
+        rows = (data.get("Get") or {}).get(COLLECTION) or []
+        return {str(r["event_id"]) for r in rows if r.get("event_id")}
+
     def list_all(self, namespace: str, *, limit: int = 1000) -> list[dict[str, Any]]:
         """列出某 namespace 下所有未删除的卡。
 

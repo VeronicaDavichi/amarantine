@@ -488,6 +488,48 @@ def recall(
                 logger.warning("chunk 召回失败（已降级）: %s", exc)
                 chunk_trace["chunk_error"] = type(exc).__name__
 
+        # 5.7) 实体屏蔽（spec 062）：融合**之前**排除涉及被屏蔽实体的卡
+        #
+        # **为什么在融合之前**：RRF 按名次打分，先融合再过滤会让被屏蔽的卡
+        # 占掉位次 —— 屏蔽一个人会连带削弱其他结果。融合前排除，剩下的
+        # 卡重新参与排名，位次连续。
+        #
+        # **零成本**：没配屏蔽时只读一次 SQLite（通常空表），不发 Weaviate 查询。
+        block_trace: dict[str, Any] = {"blocked_names": 0, "blocked_events": 0}
+        try:
+            from memory.services.entity_block import blocked_names
+
+            _blocked = blocked_names(namespace, settings)
+            if _blocked:
+                # **不要在这里 `from ... import WeaviateStore`** ——
+                # 函数内的 import 会让它变成局部变量，遮蔽模块级同名符号，
+                # 于是第 212 行的 `WeaviateStore(settings)` 报
+                # UnboundLocalError（所有召回全挂）。模块级已导入（第 41 行）。
+                _bstore = WeaviateStore(settings)
+                try:
+                    _blocked_ids = _bstore.event_ids_with_entities(
+                        namespace, sorted(_blocked))
+                finally:
+                    _bstore.close()
+                if _blocked_ids:
+                    before = sum(len(v) for v in channels.values())
+                    channels = {
+                        k: [e for e in v if e not in _blocked_ids]
+                        for k, v in channels.items()
+                    }
+                    channels = {k: v for k, v in channels.items() if v}
+                    block_trace = {
+                        "blocked_names": len(_blocked),
+                        "blocked_events": len(_blocked_ids),
+                        "blocked_candidates_removed":
+                            before - sum(len(v) for v in channels.values()),
+                    }
+                else:
+                    block_trace["blocked_names"] = len(_blocked)
+        except Exception as exc:  # noqa: BLE001 - 屏蔽是增强，不能拖垮召回
+            logger.warning("屏蔽过滤失败（忽略，按未屏蔽处理）: %s", exc)
+            block_trace = {"blocked_error": type(exc).__name__}
+
         # 通道被闸门清空 → 是「有候选但都不够像」，不是「完全没有」
         gate_filtered = bool(dropped_vector) and not channels
         # 闸门诊断始终上报：排查「为什么召回不到」时第一个要看的就是它
@@ -790,6 +832,8 @@ def recall(
                     # spec 051：原文通道的命中/留存计数（关掉时 enabled=false）
                     **raw_text_trace,
                     **raw_material_trace,
+                    # spec 062：屏蔽过滤的可解释性 —— 过滤了多少名字/多少卡
+                    **block_trace,
                     # spec 059：倒排精排有没有真的起作用 —— 看 inverted_covered
                     # （多少候选带 BM25 分）。为 0 说明倒排在这一查里没话语权。
                     **_inv_trace,

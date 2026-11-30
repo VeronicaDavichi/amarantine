@@ -72,7 +72,7 @@ def test_initialize_returns_server_info_and_namespace(tmp_path: Path) -> None:
 
 
 def test_tools_list_has_expected_tools(tmp_path: Path) -> None:
-    """六个工具：读写删 + 反馈 + 我是谁 + 关注度（spec 050 / 053）。"""
+    """七个工具：读写删 + 反馈 + 我是谁 + 关注度 + 屏蔽（spec 050/053/062）。"""
     out, _, _ = run_mcp(
         [INIT, json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})],
         log_file=tmp_path / "m.log",
@@ -85,6 +85,7 @@ def test_tools_list_has_expected_tools(tmp_path: Path) -> None:
         "memory_feedback",
         "memory_whoami",
         "memory_attention",
+        "memory_block",
     }
     for t in tools:
         assert t["inputSchema"]["type"] == "object"
@@ -189,6 +190,7 @@ def test_all_tools_are_implemented() -> None:
         "memory_feedback",
         "memory_whoami",
         "memory_attention",
+        "memory_block",
     }
     for name, handler in HANDLERS.items():
         source = inspect.getsource(handler)

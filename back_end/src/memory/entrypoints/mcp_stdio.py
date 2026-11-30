@@ -224,6 +224,64 @@ def _text_result(text: str, *, is_error: bool = False) -> dict[str, Any]:
     return out
 
 
+def _tool_block(settings: Settings, args: dict[str, Any]) -> dict[str, Any]:
+    """`memory_block`：屏蔽/解除/查看（spec 062）。
+
+    ## 为什么给 LLM 这个工具
+
+    用户会直接说「别再提他了」。如果只能人去开管理接口，那这个功能
+    就等于不存在（和 `attention` 同一个理由）。
+
+    ## 但护栏更严
+
+    屏蔽比调 attention 更狠 —— 调错了用户会**真的看不到内容**。
+    所以 description 只允许「用户明确说不想再看到」，禁止从
+    「用户好像不喜欢」这种推测触发。
+    """
+    from memory.services.entity_block import store_for
+
+    namespace = settings.MEMORY_NAMESPACE or ""
+    action = str(args.get("action") or "block").strip().lower()
+    name = str(args.get("name") or "").strip()
+    store = store_for(settings)
+
+    if action == "list":
+        rows = store.list_all(namespace)
+        if not rows:
+            return _text_result("当前没有被屏蔽的实体。")
+        lines = [f"当前屏蔽了 {len(rows)} 个实体（它们的事不会出现在召回里）："]
+        for b in rows:
+            tail = f"（{b.reason}）" if b.reason else ""
+            lines.append(f"- {b.name}{tail}")
+        return _text_result("\n".join(lines))
+
+    if not name:
+        return _text_result(f"action={action} 时必须给出 name。")
+
+    if action == "unblock":
+        removed = store.remove(namespace, name)
+        if removed:
+            return _text_result(
+                f"已解除对「{name}」的屏蔽 —— 关于它的历史记忆立刻重新可见。"
+            )
+        return _text_result(f"「{name}」本来就不在屏蔽名单里。")
+
+    if action != "block":
+        return _text_result(f"不认识的 action：{action}（应为 block/unblock/list）")
+
+    try:
+        got = store.add(namespace, name, reason=str(args.get("reason") or ""))
+    except ValueError as exc:
+        return _text_result(f"屏蔽失败：{exc}", is_error=True)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("屏蔽失败: %s", exc)
+        return _text_result(f"屏蔽失败：{exc}", is_error=True)
+    return _text_result(
+        f"已屏蔽「{got.name}」—— 它的事不会再出现在召回结果里。\n"
+        "历史记忆**没有删**，解除后立刻回来（action=unblock）。"
+    )
+
+
 def _tool_attention(settings: Settings, args: dict[str, Any]) -> dict[str, Any]:
     """`memory_attention`：设置实体关注度（spec 053）。
 
@@ -288,6 +346,7 @@ HANDLERS = {
     "memory_forget": _tool_forget,
     "memory_whoami": _tool_whoami,
     "memory_attention": _tool_attention,
+    "memory_block": _tool_block,
     "memory_feedback": _tool_feedback,
 }
 

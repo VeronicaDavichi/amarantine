@@ -602,6 +602,23 @@ class IngestRequest(BaseModel):
     attention: float | None = None
 
 
+class BlockedItem(BaseModel):
+    """一条屏蔽记录（spec 062）。"""
+
+    name: str
+    reason: str = ""
+    created_at: str = ""
+
+
+class BlockListResponse(BaseModel):
+    namespace: str
+    items: list[BlockedItem] = []
+
+
+class BlockSetRequest(BaseModel):
+    reason: str = ""
+
+
 class AttentionItem(BaseModel):
     """一条实体关注度（spec 053）。"""
 
@@ -2290,6 +2307,69 @@ def create_app(
         )
 
     # ------------------------------------------------- 原文层（4.2 / 4.8）
+
+    # ------------------------------------------- 实体屏蔽（spec 062）
+
+    def _block_store():
+        from memory.services.entity_block import store_for
+
+        return store_for(cfg)
+
+    @app.get(
+        "/admin/entities/block",
+        response_model=BlockListResponse,
+        dependencies=[Depends(require_token)],
+    )
+    def admin_block_list(namespace: str | None = None) -> BlockListResponse:
+        """列出被屏蔽的实体（这些人的事不会再出现在召回结果里）。"""
+        ns = _namespace(namespace)
+        rows = _block_store().list_all(ns)
+        return BlockListResponse(
+            namespace=ns,
+            items=[BlockedItem(name=b.name, reason=b.reason,
+                               created_at=b.created_at) for b in rows],
+        )
+
+    @app.put(
+        "/admin/entities/block",
+        response_model=BlockedItem,
+        dependencies=[Depends(require_token)],
+    )
+    def admin_block_set(
+        body: BlockSetRequest, namespace: str | None = None, name: str = ""
+    ) -> BlockedItem:
+        """屏蔽一个实体：它的事**不再出现在召回结果里**。
+
+        **不删历史** —— 事实层完整保留。解除后立刻回来。
+
+        与 `forget` 的区别：那个是软删单条（事实层也不再用）；
+        这是检索时过滤（随时可逆）。
+
+        与 `attention=0` 的区别：那个只是默认档（低档摘要），**照样被召回**。
+        """
+        ns = _namespace(namespace)
+        clean = (name or "").strip()
+        if not clean:
+            raise HTTPException(status_code=400, detail="name 不能为空")
+        try:
+            got = _block_store().add(ns, clean, reason=body.reason)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return BlockedItem(name=got.name, reason=got.reason,
+                           created_at=got.created_at)
+
+    @app.delete(
+        "/admin/entities/block",
+        dependencies=[Depends(require_token)],
+    )
+    def admin_block_delete(namespace: str | None = None, name: str = "") -> dict:
+        """解除屏蔽 —— 历史记忆立刻重新可见（因为只是过滤，没删）。"""
+        ns = _namespace(namespace)
+        clean = (name or "").strip()
+        if not clean:
+            raise HTTPException(status_code=400, detail="name 不能为空")
+        return {"namespace": ns, "name": clean,
+                "removed": _block_store().remove(ns, clean)}
 
     # ------------------------------------------- 实体关注度（spec 053 第①层）
 
