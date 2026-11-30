@@ -130,6 +130,22 @@ class Settings(BaseSettings):
     #: P50 延迟不变（218→214ms），因为向量/BM25 的 top-k 成本与 k 弱相关。
     RECALL_CANDIDATES: int = 200
     RECALL_DROP_RATIO: float = 0.6
+
+    # ---------- 倒排精排（spec 059）----------
+    #
+    # rerank 不可用时的降级精排：用 BM25 分数重排候选。
+    #
+    # **为什么需要**：RRF 只看名次、丢掉各路分数；而 BM25 分含词频/IDF/
+    # 长度归一化，比「第几名」有信息量。cross-encoder 在 CPU 上跑不动
+    # （实测 50 条 5.6 秒 vs 800ms 预算），没有它时这是唯一的精排手段。
+    #
+    # 与 rerank 互斥：rerank 成功就用它，失败/关闭才走倒排。
+    INVERTED_RERANK_ENABLED: bool = True
+    #: 倒排权重 0–1。0 = 纯 RRF 顺序（等于不启用），1 = 纯倒排。
+    #:
+    #: 不能给 1.0：只有被倒排召回的卡有 BM25 分，向量/图独家的卡分是 0，
+    #: 纯倒排会把它们全踹到最后 —— 丢掉语义召回的价值。
+    INVERTED_RERANK_MIX: float = 0.25
     #: 断崖阈值：相邻名次的分差超过这个比例就截断（认为后面都不相关）。
     #:
     #: **0.15 是错的**（2026-11-27 实测）。RRF 融合后分数归一化，相邻名次的

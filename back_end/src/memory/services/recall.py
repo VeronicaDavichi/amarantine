@@ -437,6 +437,19 @@ def recall(
         if graph_hits is not None and getattr(graph_hits, "event_ids", None):
             channels["graph"] = list(graph_hits.event_ids)
 
+        # spec 059：收集倒排原始分数，留给「rerank 不可用」时的精排用。
+        #
+        # `kept_bm25` / `kept_raw` 都带 score —— RRF 只用它们的**名次**，
+        # 分数被丢掉了。而 BM25 分含词频/IDF/长度归一化，比「第几名」有信息量，
+        # 所以在这里留一份。
+        _inverted_scores: dict[str, float] = {}
+        try:
+            from memory.core.inverted_rerank import collect_scores
+
+            _inverted_scores = collect_scores(kept_bm25, kept_raw)
+        except Exception as exc:  # noqa: BLE001 - 收集失败只是少一个增强
+            logger.debug("收集倒排分数失败（忽略）: %s", exc)
+
         # 5.5) A16 chunk 通道（默认关）
         #
         # 长卡会被切成多块各存一个向量。这里查 chunk、每卡保留 N 个高分块，
@@ -705,6 +718,28 @@ def recall(
                 for c in scored
             ]
 
+        # 8.6) 倒排精排（spec 059）：rerank 没生效时用 BM25 分数重排
+        #
+        # **与 rerank 互斥**：cross-encoder 能做真正的语义交互，倒排只能做
+        # 字面词频。rerank 成功就不该再有倒排插嘴（两套分数尺度不能叠）。
+        _inv_trace: dict[str, Any] = {"inverted_rerank": False}
+        if (
+            getattr(settings, "INVERTED_RERANK_ENABLED", False)
+            and not (not rerank_result.skipped and rerank_result.scores)
+        ):
+            try:
+                from memory.core.inverted_rerank import rerank_by_inverted
+
+                scored, _inv_trace = rerank_by_inverted(
+                    scored,
+                    inverted_scores=_inverted_scores,
+                    mix=float(getattr(settings, "INVERTED_RERANK_MIX", 0.5)),
+                )
+            except Exception as exc:  # noqa: BLE001 - 增强项，挂了退回 RRF 顺序
+                logger.warning("倒排精排失败（退回 RRF 顺序）: %s", exc)
+                _inv_trace = {"inverted_rerank": False,
+                              "inverted_error": type(exc).__name__}
+
         # 9) 动态 K
         decision = decide_k(
             scored,
@@ -755,6 +790,9 @@ def recall(
                     # spec 051：原文通道的命中/留存计数（关掉时 enabled=false）
                     **raw_text_trace,
                     **raw_material_trace,
+                    # spec 059：倒排精排有没有真的起作用 —— 看 inverted_covered
+                    # （多少候选带 BM25 分）。为 0 说明倒排在这一查里没话语权。
+                    **_inv_trace,
                     **rerank_result.to_trace(),
                 },
             ),
