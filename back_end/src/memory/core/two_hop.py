@@ -105,36 +105,45 @@ class TwoHopResult:
 _ONE_HOP_CYPHER = """
 MATCH (e:Event {namespace: $namespace})-[r1]-(n)
 WHERE e.event_id IN $seed_ids
+  AND NOT coalesce(n.name, '') IN $generic
 RETURN DISTINCT elementId(n) AS nid,
        labels(n) AS nlabels,
-       coalesce(n.name, n.event_id) AS nname,
+       coalesce(n.name, n.verb, n.key, elementId(n)) AS nname,
        type(r1) AS rel
 LIMIT $neighbor_limit
 """
 
-#: 第二跳：**从人/物**（非事件节点）出发，找它们的**其它事件**
+#: 第二跳：经**任意中间节点**找其它事件
 #:
-#: **不按边类型过滤**（用户：「不用区分」），但把两条边的类型都查出来
-#: （用户：「结果要有」）。
+#: ## 不区分节点类型（用户指示）
 #:
-#: ## 为什么排除「事件邻居」(`NOT n:Event`)
+#: > 二跳不区分是什么实体类型
 #:
-#: 实测：如果允许从事件出发，`RELATED`（52091 条，事件↔事件）会把图连成
-#: 一张大网 —— 从任何事件两跳几乎覆盖全库，`via_count=29`，**零区分度**。
+#: Person / Entity / Action / Time / Event 都算「连着」—— 与用户最早的
+#: 要求一致：「这个第二层都不需要他们之间的具体关系的事情，
+#: 只需要他们之间有什么关系就行」。
 #:
-#: 而且「A 的相关事件」**已经是第一跳的结果**了，不需要再经它们扩。
+#: 也**不按边类型过滤**（「不用区分」），但把两条边的类型都查出来
+#: （「结果要有」）。
 #:
-#: 用户的原话是「**B 有关的其他事情**」—— B 是人。所以只从人/物扩。
+#: ## 曾经排除过事件节点，现在不需要了
+#:
+#: spec 072 时加过 `NOT n:Event`，因为那时 `RELATED` 有 52091 条假边
+#: （「共享任意实体」的产物），事件↔事件连成一张大网，`via_count` 到 29，
+#: 覆盖全库零区分度。
+#:
+#: spec 073 把 `RELATED` 改成**子项包含**判定后只剩 17 条真边 ——
+#: 那个理由消失了，所以放开类型限制。
 _TWO_HOP_CYPHER = """
 MATCH (e:Event {namespace: $namespace})-[r1]-(n)-[r2]-(e2:Event {namespace: $namespace})
 WHERE e.event_id IN $seed_ids
-  AND NOT n:Event
+  AND NOT coalesce(n.name, '') IN $generic
   AND e2.event_id <> e.event_id
   AND NOT e2.event_id IN $seed_ids
 RETURN e2.event_id AS event_id,
        count(DISTINCT n) AS via_count,
        collect(DISTINCT {
-         node: coalesce(n.name, n.event_id),
+         node: coalesce(n.name, n.verb, n.key, elementId(n)),
          from_seed: type(r1),
          to_target: type(r2)
        })[0..$paths] AS paths
@@ -185,6 +194,18 @@ def expand_two_hops(
         return TwoHopResult()
     seeds = seeds[: int(max_seeds)]
 
+    # 泛词不作为中间节点。
+    #
+    # **与「不区分实体类型」是两件事**：
+    # - 类型（Person / Entity / Action / Time / Event）→ 一视同仁，不过滤
+    # - 泛词（图片 / 群友 / 代词）→ 按**名字**排除
+    #
+    # 实测放开类型限制后，`图片` 成了高频中间节点（via=3~4）——
+    # 它一个词就能把任意两张「发过图」的卡连起来，正是用户要排除的。
+    from memory.core.generic_terms import generic_terms
+
+    gen = sorted(generic_terms(settings))
+
     owns = False
     try:
         if driver is None:
@@ -200,12 +221,12 @@ def expand_two_hops(
             first = list(session.run(
                 _ONE_HOP_CYPHER,
                 namespace=namespace, seed_ids=seeds,
-                neighbor_limit=int(neighbor_limit),
+                neighbor_limit=int(neighbor_limit), generic=gen,
             ).data())
             second = list(session.run(
                 _TWO_HOP_CYPHER,
                 namespace=namespace, seed_ids=seeds,
-                total_limit=int(total), paths=PATHS_PER_HIT,
+                total_limit=int(total), paths=PATHS_PER_HIT, generic=gen,
             ).data())
     except Exception as exc:  # noqa: BLE001 - 增强项
         logger.warning("两跳扩展失败（忽略）: %s", exc)

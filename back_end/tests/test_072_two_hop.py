@@ -81,16 +81,62 @@ def test_bad_driver_returns_error() -> None:
 # ---------------------------------------------------------------- Cypher 约束
 
 
-def test_second_hop_excludes_event_neighbors() -> None:
-    """**关键约束**：第二跳只从人/物出发。
+def test_second_hop_does_not_filter_node_type() -> None:
+    """**用户指示**：二跳不区分是什么实体类型。
 
-    如果允许从事件出发，`RELATED`（5 万条事件↔事件边）会把图连成大网 ——
-    实测 `via_count=29`，零区分度。
+    Person / Entity / Action / Time / Event 都要走 —— 用户原话：
+    「这个第二层都不需要他们之间的具体关系的事情，
+    只需要他们之间有什么关系就行」。
+
+    历史：spec 072 曾加过 `NOT n:Event`，因为那时 `RELATED` 有 52091 条
+    假边（共享任意实体的产物），事件↔事件连成大网，`via_count=29` 零区分度。
+    spec 073 把 RELATED 改成子项判定后只剩 17 条真边，理由消失。
     """
     from memory.core import two_hop
 
-    assert "NOT n:Event" in two_hop._TWO_HOP_CYPHER, (
-        "第二跳没排除事件邻居 —— 会被 RELATED 大网淹没"
+    for cy in (two_hop._ONE_HOP_CYPHER, two_hop._TWO_HOP_CYPHER):
+        assert "NOT n:Event" not in cy, "不该再按节点类型过滤"
+        assert "n:Person" not in cy.replace("p:Person", "")
+        assert ":Action" not in cy
+
+
+def test_second_hop_excludes_generic_nodes() -> None:
+    """**另一条规则**：泛词不作为中间节点。
+
+    「不区分类型」和「排除泛词」是两件事：
+    - 类型（Person/Entity/Action/Time）→ 一视同仁
+    - 泛词（图片/群友/代词）→ 按名字排除
+
+    实测：放开类型后 `图片` 成了高频中间节点（via=3~4），
+    它一个词就把任意两张「发过图」的卡连起来。
+    """
+    from memory.core import two_hop
+
+    assert "$generic" in two_hop._TWO_HOP_CYPHER
+    assert "NOT coalesce(n.name, '') IN $generic" in two_hop._TWO_HOP_CYPHER
+    assert "$generic" in two_hop._ONE_HOP_CYPHER
+
+
+def test_two_hop_passes_generic_param() -> None:
+    import inspect
+
+    from memory.core import two_hop
+
+    src = inspect.getsource(two_hop.expand_two_hops)
+    assert "generic_terms(settings)" in src
+    assert "generic=gen" in src
+
+
+def test_path_node_has_fallback_identity() -> None:
+    """中间节点没有 name 时（Action/Time）也要说清是哪条路径。
+
+    实测 `evt_d327980d` 曾出现 via=2 但路径全空 —— 因为 Action 节点
+    既无 `name` 也无 `event_id`。
+    """
+    from memory.core import two_hop
+
+    assert "coalesce(n.name, n.verb, n.key, elementId(n))" in (
+        two_hop._TWO_HOP_CYPHER
     )
 
 
