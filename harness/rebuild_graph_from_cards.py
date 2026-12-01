@@ -51,7 +51,7 @@ def main() -> int:
                          "不传的话人物会被当 topic，图会毁掉。")
     args = ap.parse_args()
 
-    from memory.models.event_card import Entity, EventCard
+    from memory.models.event_card import Action, Entity, EventCard
     from memory.services.graph_outbox import write_event_node
     # spec 071：用项目自己的抽取器补实体（不是手搓）
     from memory.services.labeler import (

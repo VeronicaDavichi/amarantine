@@ -1,6 +1,6 @@
 # 配置项参考
 
-由 `harness/gen_config_doc.py` 从 `back_end/config.py` 自动生成，共 **127** 项。
+由 `harness/gen_config_doc.py` 从 `back_end/config.py` 自动生成，共 **128** 项。
 
 > **注释为空的项表示源码里没写说明** —— 不是这里漏了。
 > 修改任何一项前先读对应 spec；标「不要改」的项改动会破坏数据一致性。
@@ -125,7 +125,7 @@
 |---|---|---|
 | `CONTEXT_TOKEN_BUDGET` | `3000` |  |
 
-## 其他（77 项）
+## 其他（78 项）
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
@@ -168,6 +168,7 @@
 | `LABEL_DUAL_RUN` | `True` |  |
 | `LABEL_DUAL_RUN_JACCARD` | `0.8` |  |
 | `LABEL_LLM_TEMP` | `0.2` |  |
+| `LABEL_MAX_TOKENS` | `2000` | : LLM 打标的输出额度（tokens）。；:；: **512 太小**：模型是 thinking 型，思考过程也吃这个额度。；: 摘要长、实体多时（实测一条卡能抽 5+ 实体、3+ 动作）输出被截断，；: JSON 不完整 → 整条打标失败。回填 3945 张卡实测 **16.9% 失败**，；: 错误全是「输出不是合法 JSON」。；:；: 2000 的来历：与 spec 056 的 `IMAGE_CAPTION_MAX_TOKENS` 同一个量级；: （那里 320 失败、1500 成功）。 |
 | `LABEL_REVIEW_BATCH` | `50` |  |
 | `LIST_MODE_DEFAULT_DAYS` | `30` | : 兜底回看天数（query 里的时间词会覆盖它：上个月=60/最近=30/这两天=3） |
 | `LIST_MODE_ENABLED` | `True` |  |

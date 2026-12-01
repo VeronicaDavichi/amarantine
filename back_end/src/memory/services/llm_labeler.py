@@ -470,7 +470,9 @@ def make_llm_labeler(
                 [{"role": "user", "content": prompt}],
                 settings,
                 system=_SYSTEM,
-                max_tokens=512,
+                # 512 太小 —— thinking 模型把额度吃在思考上，输出被截断
+                # （实测 16.9% 的卡因此失败）。用配置项，默认 2000。
+                max_tokens=int(getattr(settings, "LABEL_MAX_TOKENS", 2000)),
                 # 低温度降漂移（ADR C.B10）：同一句话两次打标结果要一致，
                 # 否则 LABEL_DUAL_RUN 的一致性校验天然偏低，看起来像模型不稳。
                 temperature=settings.LABEL_LLM_TEMP,

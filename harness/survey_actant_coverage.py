@@ -14,6 +14,7 @@
 """
 import base64
 import json
+import os
 import sys
 import urllib.request
 
@@ -22,7 +23,11 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 from memory.services.local_paths import load_settings_from_project
 
-NS = "qq-505456846-v2"
+# namespace 从命令行取（默认活动域）。
+# **不要硬编码占位符** —— 我第一版写成了假名，查询永远返回 0，
+# 白排查了半小时（以为图重建失败，其实是查错了域）。
+NS = sys.argv[1] if len(sys.argv) > 1 else os.environ.get(
+    "MEMORY_NAMESPACE", "qq-10000000001-v2")
 s = load_settings_from_project()
 NEO = "http://127.0.0.1:7474/db/neo4j/tx/commit"
 auth = "Basic " + base64.b64encode(
