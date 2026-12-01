@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>图结构审查 · amarantine</title>
+<style>
+  :root { --bg:#0f1420; --panel:#171d2b; --line:#2a3446; --fg:#dbe3f0;
+           --dim:#7b8aa3; --ok:#3fb950; --warn:#d29922; --bad:#f85149;
+           --accent:#58a6ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:32px 28px 80px; background:var(--bg); color:var(--fg);
+         font:15px/1.65 -apple-system,"Segoe UI","Noto Sans CJK SC",sans-serif; }
+  h1 { font-size:26px; margin:0 0 6px; font-weight:650; }
+  h2 { font-size:19px; margin:44px 0 14px; padding-bottom:8px;
+        border-bottom:1px solid var(--line); font-weight:620; }
+  h3 { font-size:16px; margin:26px 0 10px; color:var(--accent); font-weight:600; }
+  .sub { color:var(--dim); font-size:13px; margin-bottom:8px; }
+  /* 表格在窄窗口下会超出视口 —— 用外层容器横向滚动，
+     而不是让页面整体横向滚动（后者会切掉右列）。 */
+  .tw { overflow-x:auto; margin:12px 0 20px; border-radius:8px;
+         border:1px solid var(--line); }
+  table { width:100%; border-collapse:collapse; min-width:720px;
+           background:var(--panel); }
+  th { text-align:left; padding:10px 12px; background:#1e2637;
+        font-size:12.5px; font-weight:600; color:var(--dim);
+        text-transform:uppercase; letter-spacing:.04em; }
+  td { padding:10px 12px; border-top:1px solid var(--line); vertical-align:top; }
+  td.num { text-align:right; font-variant-numeric:tabular-nums; }
+  td.small { font-size:12.5px; color:var(--dim); }
+  code { background:#222b3d; padding:1.5px 5px; border-radius:4px;
+          font:12.5px/1.4 ui-monospace,"Cascadia Code",Consolas,monospace;
+          color:#9dc7ff; }
+  .n { color:var(--dim); font-size:11.5px; margin-left:6px; }
+  .ok { color:var(--ok); font-size:12px; font-weight:600; margin-right:8px; }
+  .warn { color:var(--warn); font-size:12px; font-weight:600; margin-right:8px; }
+  .bad { color:var(--bad); font-size:12px; font-weight:600; }
+  .dim { color:var(--dim); font-size:12px; margin-right:8px; }
+  .card { background:var(--panel); border:1px solid var(--line);
+           border-radius:10px; padding:18px 20px; margin:14px 0; }
+  .kpi { display:flex; gap:14px; flex-wrap:wrap; margin:18px 0 8px; }
+  .kpi div { background:var(--panel); border:1px solid var(--line);
+              border-radius:10px; padding:14px 18px; min-width:150px; }
+  .kpi b { display:block; font-size:23px; font-weight:650;
+            font-variant-numeric:tabular-nums; }
+  .kpi span { color:var(--dim); font-size:12.5px; }
+  ul { margin:8px 0 8px 20px; padding:0; }
+  li { margin:5px 0; }
+  .opt { border-left:3px solid var(--accent); padding:10px 0 10px 16px;
+          margin:16px 0; }
+  .opt.rec { border-left-color:var(--ok); }
+  .opt.no { border-left-color:var(--bad); }
+  .opt h4 { margin:0 0 6px; font-size:15px; font-weight:620; }
+  .tag { font-size:11px; padding:1px 7px; border-radius:20px;
+          background:#22304a; color:var(--accent); margin-left:8px;
+          vertical-align:middle; }
+  .tag.g { background:#1c3324; color:var(--ok); }
+  .tag.r { background:#3a1f22; color:var(--bad); }
+  .foot { margin-top:52px; padding-top:16px; border-top:1px solid var(--line);
+           color:var(--dim); font-size:12px; }
+</style>
+</head>
+<body>
+
+<h1>图结构审查</h1>
+<div class="sub">amarantine · namespace <code>qq-***-v2</code> · 数据采集于 2026-12-01 09:43（UTC+8）</div>
+
+<div class="kpi">
+  <div><b>75,008</b><span>节点</span></div>
+  <div><b>106,165</b><span>边</span></div>
+  <div><b>18</b><span>边类型</span></div>
+  <div><b>4</b><span>召回实际用到</span></div>
+  <div><b>195</b><span>语义关系边</span></div>
+</div>
+
+<h2>一、核心问题：99.8% 的边是「事件星形」，语义关系几乎没被用</h2>
+
+<div class="card">
+<p>边分两类，性质完全不同：</p>
+<ul>
+<li><b>结构边</b>（事件 → 要素）：<code>INVOLVES</code> / <code>MENTIONS</code> /
+ <code>ACTION</code> / <code>RELATED</code> / <code>AT</code> / <code>DISPLAYED_AS</code> /
+ <code>TITLED</code> —— 合计约 <b>106,970 条</b>，占 <b>99.8%</b>。
+ 其中前 4 种<b>被召回实际使用</b>。</li>
+<li><b>语义关系边</b>（人 ↔ 物）：<code>OWNS</code> / <code>MAINTAINS</code> /
+ <code>DEPENDS_ON</code> / <code>COLLABORATES_WITH</code> / <code>ALIAS_OF</code>
+ 等 —— 合计 <b>195 条</b>，占 <b>0.18%</b>，而且
+ <b class="bad">完全没参与召回</b>。</li>
+</ul>
+<p>所以「语义边有没有强度、方向对不对」目前<b>不影响检索质量</b>——
+它们只是躺在库里。</p>
+</div>
+
+<h2>二、边全景</h2>
+<div class="tw"><table>
+<thead><tr>
+  <th>边类型</th><th>数量</th><th>占比</th><th>方向（起点 → 终点）</th>
+  <th>属性</th><th>状态</th>
+</tr></thead>
+<tbody>
+    <tr>
+      <td><code>DISPLAYED_AS</code></td>
+      <td class='num'>48,445</td>
+      <td class='num'>45.63%</td>
+      <td><code>Account</code> → <code>Alias</code><span class='n'>48445</span></td>
+      <td class='small'><code>updated_at</code>, <code>scope</code>, <code>created_at</code>, <code>source</code></td>
+      <td><span class='dim'>未参与召回</span></td>
+    </tr>
+    <tr>
+      <td><code>RELATED</code></td>
+      <td class='num'>38,723</td>
+      <td class='num'>36.47%</td>
+      <td><code>Event</code> → <code>Event</code><span class='n'>38723</span></td>
+      <td class='small'><code>kind</code>, <code>created_at</code></td>
+      <td><span class='ok'>召回在用</span><span class='warn'>双向 108</span></td>
+    </tr>
+    <tr>
+      <td><code>AT</code></td>
+      <td class='num'>9,047</td>
+      <td class='num'>8.52%</td>
+      <td><code>Event</code> → <code>Time</code><span class='n'>9047</span></td>
+      <td class='small'><code>created_at</code></td>
+      <td><span class='dim'>未参与召回</span></td>
+    </tr>
+    <tr>
+      <td><code>INVOLVES</code></td>
+      <td class='num'>3,202</td>
+      <td class='num'>3.02%</td>
+      <td><code>Event</code> → <code>Person</code><span class='n'>3068</span><br><code>Event</code> → <code>Entity/Person</code><span class='n'>134</span></td>
+      <td class='small'><code>created_at</code></td>
+      <td><span class='ok'>召回在用</span></td>
+    </tr>
+    <tr>
+      <td><code>MENTIONS</code></td>
+      <td class='num'>3,099</td>
+      <td class='num'>2.92%</td>
+      <td><code>Event</code> → <code>Entity</code><span class='n'>3035</span><br><code>Event</code> → <code>Entity/Person</code><span class='n'>61</span><br><code>Event</code> → <code>Person</code><span class='n'>3</span></td>
+      <td class='small'><code>created_at</code></td>
+      <td><span class='ok'>召回在用</span></td>
+    </tr>
+    <tr>
+      <td><code>ACTION</code></td>
+      <td class='num'>2,501</td>
+      <td class='num'>2.36%</td>
+      <td><code>Event</code> → <code>Action</code><span class='n'>2501</span></td>
+      <td class='small'><code>created_at</code>, <code>primary</code>, <code>patient</code></td>
+      <td><span class='ok'>召回在用</span></td>
+    </tr>
+    <tr>
+      <td><code>TITLED</code></td>
+      <td class='num'>953</td>
+      <td class='num'>0.90%</td>
+      <td><code>Account</code> → <code>Title</code><span class='n'>953</span></td>
+      <td class='small'><code>updated_at</code>, <code>scope</code>, <code>created_at</code>, <code>source</code></td>
+      <td><span class='dim'>未参与召回</span></td>
+    </tr>
+    <tr>
+      <td><code>OWNS</code></td>
+      <td class='num'>34</td>
+      <td class='num'>0.03%</td>
+      <td><code>Person</code> → <code>Entity</code><span class='n'>21</span><br><code>Entity</code> → <code>Entity</code><span class='n'>11</span><br><code>Entity/Person</code> → <code>Entity</code><span class='n'>1</span></td>
+      <td class='small'><code>evidence_count</code>, <code>first_seen</code>, <code>evidence</code>, <code>last_seen</code>, <code>confidence</code>, <code>source</code>, <code>label</code></td>
+      <td><span class='dim'>未参与召回</span><span class='warn'>主语非 Person</span></td>
+    </tr>
+    <tr>
+      <td><code>HAS_SENSE</code></td>
+      <td class='num'>32</td>
+      <td class='num'>0.03%</td>
+      <td><code>Term</code> → <code>Sense</code><span class='n'>32</span></td>
+      <td class='small'>—</td>
+      <td><span class='dim'>未参与召回</span></td>
+    </tr>
+    <tr>
+      <td><code>OPERATED_BY</code></td>
+      <td class='num'>32</td>
+      <td class='num'>0.03%</td>
+      <td><code>Account</code> → <code>Person</code><span class='n'>32</span></td>
+      <td class='small'><code>created_at</code>, <code>source</code></td>
+      <td><span class='dim'>未参与召回</span></td>
+    </tr>
+    <tr>
+      <td><code>COLLABORATES_WITH</code></td>
+      <td class='num'>17</td>
+      <td class='num'>0.02%</td>
+      <td><code>Person</code> → <code>Entity</code><span class='n'>10</span><br><code>Entity</code> → <code>Entity</code><span class='n'>4</span><br><code>Person</code> → <code>Person</code><span class='n'>3</span></td>
+      <td class='small'><code>evidence_count</code>, <code>first_seen</code>, <code>last_seen</code>, <code>evidence</code>, <code>confidence</code>, <code>source</code>, <code>label</code></td>
+      <td><span class='dim'>未参与召回</span><span class='warn'>主语非 Person</span></td>
+    </tr>
+    <tr>
+      <td><code>ALIAS_OF</code></td>
+      <td class='num'>16</td>
+      <td class='num'>0.02%</td>
+      <td><code>Entity</code> → <code>Alias</code><span class='n'>16</span></td>
+      <td class='small'><code>confidence</code>, <code>source_event_id</code>, <code>created_at</code>, <code>source</code>, <code>label</code></td>
+      <td><span class='dim'>未参与召回</span></td>
+    </tr>
+    <tr>
+      <td><code>MAINTAINS</code></td>
+      <td class='num'>15</td>
+      <td class='num'>0.01%</td>
+      <td><code>Person</code> → <code>Entity</code><span class='n'>9</span><br><code>Entity</code> → <code>Entity</code><span class='n'>4</span><br><code>Person</code> → <code>Person</code><span class='n'>1</span></td>
+      <td class='small'><code>evidence_count</code>, <code>first_seen</code>, <code>last_seen</code>, <code>evidence</code>, <code>confidence</code>, <code>source</code>, <code>label</code></td>
+      <td><span class='dim'>未参与召回</span><span class='warn'>主语非 Person</span></td>
+    </tr>
+    <tr>
+      <td><code>DEPENDS_ON</code></td>
+      <td class='num'>13</td>
+      <td class='num'>0.01%</td>
+      <td><code>Entity</code> → <code>Entity</code><span class='n'>8</span><br><code>Person</code> → <code>Entity</code><span class='n'>4</span><br><code>Entity/Person</code> → <code>Entity</code><span class='n'>1</span></td>
+      <td class='small'><code>evidence_count</code>, <code>first_seen</code>, <code>last_seen</code>, <code>evidence</code>, <code>confidence</code>, <code>source</code>, <code>label</code></td>
+      <td><span class='dim'>未参与召回</span></td>
+    </tr>
+    <tr>
+      <td><code>RELATES_TO</code></td>
+      <td class='num'>13</td>
+      <td class='num'>0.01%</td>
+      <td><code>Context</code> → <code>Event</code><span class='n'>13</span></td>
+      <td class='small'><code>created_at</code></td>
+      <td><span class='dim'>未参与召回</span></td>
+    </tr>
+    <tr>
+      <td><code>SUPPORTS</code></td>
+      <td class='num'>9</td>
+      <td class='num'>0.01%</td>
+      <td><code>Claim</code> → <code>Sense</code><span class='n'>9</span></td>
+      <td class='small'>—</td>
+      <td><span class='dim'>未参与召回</span></td>
+    </tr>
+    <tr>
+      <td><code>USES_SENSE</code></td>
+      <td class='num'>9</td>
+      <td class='num'>0.01%</td>
+      <td><code>Mention</code> → <code>Sense</code><span class='n'>9</span></td>
+      <td class='small'><code>confidence</code>, <code>label</code></td>
+      <td><span class='dim'>未参与召回</span></td>
+    </tr>
+    <tr>
+      <td><code>SAME_SENSE</code></td>
+      <td class='num'>5</td>
+      <td class='num'>0.00%</td>
+      <td><code>Alias</code> → <code>Alias</code><span class='n'>5</span></td>
+      <td class='small'><code>updated_at</code>, <code>confidence</code>, <code>source</code>, <code>ambiguous</code></td>
+      <td><span class='dim'>未参与召回</span></td>
+    </tr></tbody>
+</table></div>
+
+<h2>三、问题一：<code>confidence</code> 是硬编码常量</h2>
+<div class="sub">一个「算出来的相似度」不该只有 1–2 个取值。</div>
+<div class="tw"><table>
+<thead><tr><th>边</th><th>条数</th><th>取值分布</th><th>判定</th></tr></thead>
+<tbody>
+    <tr>
+      <td><code>OWNS</code></td>
+      <td class='num'>34</td>
+      <td class='small'>0.6×5, 0.8×29</td>
+      <td><span class='warn'>硬编码常量</span></td>
+    </tr>
+    <tr>
+      <td><code>COLLABORATES_WITH</code></td>
+      <td class='num'>17</td>
+      <td class='small'>0.6×17</td>
+      <td><span class='warn'>硬编码常量</span></td>
+    </tr>
+    <tr>
+      <td><code>ALIAS_OF</code></td>
+      <td class='num'>16</td>
+      <td class='small'>1.0×16</td>
+      <td><span class='warn'>硬编码常量</span></td>
+    </tr>
+    <tr>
+      <td><code>MAINTAINS</code></td>
+      <td class='num'>15</td>
+      <td class='small'>0.6×5, 0.7×10</td>
+      <td><span class='warn'>硬编码常量</span></td>
+    </tr>
+    <tr>
+      <td><code>DEPENDS_ON</code></td>
+      <td class='num'>13</td>
+      <td class='small'>0.5×7, 0.6×6</td>
+      <td><span class='warn'>硬编码常量</span></td>
+    </tr>
+    <tr>
+      <td><code>USES_SENSE</code></td>
+      <td class='num'>9</td>
+      <td class='small'>0.7×9</td>
+      <td><span class='warn'>硬编码常量</span></td>
+    </tr>
+    <tr>
+      <td><code>SAME_SENSE</code></td>
+      <td class='num'>5</td>
+      <td class='small'>0.2×1, 0.3×2, 0.5×1, 0.6×1</td>
+      <td><span class='dim'>4 档</span></td>
+    </tr></tbody>
+</table></div>
+<div class="card">
+<p><code>COLLABORATES_WITH</code> 全是 0.6、<code>ALIAS_OF</code> 全是 1.0、
+<code>USES_SENSE</code> 全是 0.7 —— 这不是计算，是<b>写入时写死的常量</b>。</p>
+<p>与 spec 065 发现的 <code>importance</code> 全是 0.5 是同一类问题：
+<b>字段存在，但从不根据实际内容变化</b>。</p>
+</div>
+
+<h2>四、问题二：<code>evidence_count</code> 全是 0</h2>
+<div class="sub">同一个关系被重复提到 10 次，evidence 也不会增加。</div>
+<div class="tw"><table>
+<thead><tr><th>边</th><th>条数</th><th>为 0 的</th><th>判定</th></tr></thead>
+<tbody>
+    <tr>
+      <td><code>OWNS</code></td>
+      <td class='num'>34</td>
+      <td class='num'>34</td>
+      <td><span class='warn'>全是 0</span></td>
+    </tr>
+    <tr>
+      <td><code>COLLABORATES_WITH</code></td>
+      <td class='num'>17</td>
+      <td class='num'>17</td>
+      <td><span class='warn'>全是 0</span></td>
+    </tr>
+    <tr>
+      <td><code>MAINTAINS</code></td>
+      <td class='num'>15</td>
+      <td class='num'>15</td>
+      <td><span class='warn'>全是 0</span></td>
+    </tr>
+    <tr>
+      <td><code>DEPENDS_ON</code></td>
+      <td class='num'>13</td>
+      <td class='num'>13</td>
+      <td><span class='warn'>全是 0</span></td>
+    </tr></tbody>
+</table></div>
+<div class="card">
+<p><code>evidence</code> 字段也全是空数组 <code>[]</code>，
+<code>label</code> 全是 <code>probable</code>，<code>source</code> 全是 <code>llm</code>。</p>
+<p>说明这四种语义边是<b>「一次写出、此后永不更新」</b>：
+<code>MERGE</code> 命中已有边时，没有任何累加逻辑。</p>
+</div>
+
+<h2>五、问题三：语义边的主语类型错</h2>
+<div class="sub"><code>OWNS</code> / <code>MAINTAINS</code> 的起点应该是人。</div>
+<div class="tw"><table>
+<thead><tr><th>边</th><th>起点（应为 Person）</th><th>终点</th></tr></thead>
+<tbody><tr><td><code>OWNS</code></td>
+    <td class='small'>(Entity) 公*（2字）</td>
+    <td class='small'>(Entity) 尾*（2字）</td></tr><tr><td><code>OWNS</code></td>
+    <td class='small'>(Entity) 官*（2字）</td>
+    <td class='small'>(Entity) 桌**（3字）</td></tr><tr><td><code>OWNS</code></td>
+    <td class='small'>(Entity) 大*（2字）</td>
+    <td class='small'>(Entity) 部*（2字）</td></tr><tr><td><code>MAINTAINS</code></td>
+    <td class='small'>(Entity) 助*（2字）</td>
+    <td class='small'>(Entity) 尾*（2字）</td></tr><tr><td><code>MAINTAINS</code></td>
+    <td class='small'>(Entity) 管*（2字）</td>
+    <td class='small'>(Entity) 广*（2字）</td></tr><tr><td><code>MAINTAINS</code></td>
+    <td class='small'>(Entity) 重*（2字）</td>
+    <td class='small'>(Entity) 插*（2字）</td></tr><tr><td><code>COLLABORATES_WITH</code></td>
+    <td class='small'>(Entity) 机*（2字）</td>
+    <td class='small'>(Entity) 口*（2字）</td></tr><tr><td><code>COLLABORATES_WITH</code></td>
+    <td class='small'>(Entity) 公*（2字）</td>
+    <td class='small'>(Entity) 链*（2字）</td></tr><tr><td><code>COLLABORATES_WITH</code></td>
+    <td class='small'>(Entity) 鱼*（2字）</td>
+    <td class='small'>(Entity) 生*（2字）</td></tr><tr><td><code>DEPENDS_ON</code></td>
+    <td class='small'>(Entity) 大*（2字）</td>
+    <td class='small'>(Entity) 主*（2字）</td></tr><tr><td><code>DEPENDS_ON</code></td>
+    <td class='small'>(Entity) 学*（2字）</td>
+    <td class='small'>(Entity) 证*（2字）</td></tr><tr><td><code>DEPENDS_ON</code></td>
+    <td class='small'>(Entity) 裙*（2字）</td>
+    <td class='small'>(Entity) 鱼*（2字）</td></tr></tbody>
+</table></div>
+<div class="card">
+<p>抽取动作时，LLM 判错了施动者 —— 把「公告」「官方」这类
+<b>Entity 当成了拥有者</b>。</p>
+<p><code>COLLABORATES_WITH</code> 也有类似问题：终点大量是 Entity，
+而「协作」本该发生在两个人之间。</p>
+</div>
+
+<h2>六、问题四：<code>RELATED</code> 有 108 对双向冗余</h2>
+<div class="card">
+<p>同一个无向关系被存了两遍方向：</p>
+<div class="tw"><table>
+<thead><tr><th>A → B</th><th>B → A（同时存在）</th></tr></thead>
+<tbody><tr><td><code>evt_7370b2565ccd7801</code></td><td><code>evt_a803e2044ad30002</code></td></tr><tr><td><code>evt_7370b2565ccd7801</code></td><td><code>evt_c0e74d7536f1cb72</code></td></tr><tr><td><code>evt_7370b2565ccd7801</code></td><td><code>evt_415914ea8e346579</code></td></tr></tbody>
+</table></div>
+<p><b>但这不是 bug</b>：<code>graph_search</code> 里用的是
+<code>-[:RELATED]-</code>（<b>无方向匹配</b>），所以 108 对冗余
+<b>不影响正确性</b>，只浪费一点存储。</p>
+</div>
+
+<h2>七、节点规模</h2>
+<div class="tw"><table>
+<thead><tr><th>标签</th><th>数量</th></tr></thead>
+<tbody><tr><td><code>Alias</code></td><td class='num'>31,507</td></tr><tr><td><code>Account</code></td><td class='num'>31,108</td></tr><tr><td><code>Event</code></td><td class='num'>8,791</td></tr><tr><td><code>Entity</code></td><td class='num'>1,136</td></tr><tr><td><code>Person</code></td><td class='num'>912</td></tr><tr><td><code>Title</code></td><td class='num'>907</td></tr><tr><td><code>Time</code></td><td class='num'>470</td></tr><tr><td><code>Action</code></td><td class='num'>72</td></tr><tr><td><code>Entity/Person</code></td><td class='num'>34</td></tr><tr><td><code>Sense</code></td><td class='num'>32</td></tr><tr><td><code>Term</code></td><td class='num'>25</td></tr><tr><td><code>Claim</code></td><td class='num'>14</td></tr></tbody>
+</table></div>
+
+<h2>八、修法选项（需要你拍板）</h2>
+
+<div class="opt rec">
+<h4>A. 先修「抽不到说话人」，别动语义边 <span class="tag g">推荐</span></h4>
+<p>实测：卡片有说话人（前缀 <code>xxx：</code>）的占 <b>94.5%</b>，
+但 <code>entity_names</code> 只覆盖了其中 <b>4%</b>。</p>
+<p>说话人<b>完整地写在前缀里</b>，正则 0 毫秒就能拿到，
+比 jieba、比 LLM 都快且准（jieba 对「带括号后缀的昵称」前 40 个丢 8 个）。</p>
+<p><b>代价</b>：小。<b>收益</b>：<code>entity_names</code> 覆盖 46% → ~95%，
+图的人物/实体连接大幅增加，<b>直接影响已经启用的 <code>INVOLVES</code> 通道</b>。</p>
+</div>
+
+<div class="opt">
+<h4>B. 让语义边真正累加 evidence <span class="tag">中等</span></h4>
+<p><code>MERGE</code> 命中已有边时：<code>evidence_count += 1</code>、
+<code>last_seen</code> 更新、<code>evidence</code> 追加 <code>event_id</code>，
+<code>confidence</code> 按证据数算（如 <code>1 - 0.5^n</code>）。</p>
+<p><b>代价</b>：中（要改写入路径 + 迁移已有 195 条）。</p>
+<p><b>问题</b>：这些边<b>没参与召回</b>，改了也暂时看不到效果。</p>
+</div>
+
+<div class="opt">
+<h4>C. 让语义边参与召回 <span class="tag">大</span></h4>
+<p>在 <code>graph_search</code> 里加一条通道：查「这个人拥有/维护的东西」
+或「两个人都协作过」。需要先有 B（否则 confidence 无意义）。</p>
+<p><b>代价</b>：大。且当前语义边只有 195 条、主语还有错，
+<b>召回质量不会因此变好，反而可能引入噪声</b>。</p>
+</div>
+
+<div class="opt no">
+<h4>D. 现在清理 <code>RELATED</code> 双向冗余 <span class="tag r">收益低</span></h4>
+<p>108 对冗余不影响正确性（查询是无方向匹配）。清理只是省存储。</p>
+<p>除非要改成有向语义（「A 引发 B」vs「B 引发 A」），否则<b>不值得动</b>。</p>
+</div>
+
+<div class="opt no">
+<h4>E. 重跑语义边抽取（修主语类型） <span class="tag r">先别做</span></h4>
+<p>主语错了确实不好看，但要重跑 3964 张卡的 LLM 抽取。
+而这些边不参与召回 —— <b>花钱修一个看不见的东西</b>。</p>
+<p>等 C 真的要做了再一起修。</p>
+</div>
+
+<h2>九、一句话总结</h2>
+<div class="card">
+<p><b>图现在是一个「事件星形索引」，不是知识图谱。</b></p>
+<p>它的价值在于：从一件事能走到涉及的人、提到的实体、相关的其他事件 ——
+这 4 条结构边已经在召回里生效。语义关系（谁拥有什么、谁维护什么）
+<b>只占 0.18%，且没有任何一条被用过</b>。</p>
+<p>所以：<b>先修 A（说话人抽取），把已启用的通道喂饱</b>；
+语义边等真有召回需求时再一起做 B+C。</p>
+</div>
+
+<div class="foot">
+数据来源：Neo4j 实时查询（按「验证」约定，每条数字都可重放）。
+节点名已脱敏（只保留首字符与长度）。
+生成脚本：<code>harness/gen_graph_review.py</code>
+</div>
+
+</body>
+</html>
