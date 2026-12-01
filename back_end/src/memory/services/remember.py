@@ -286,6 +286,42 @@ def remember_event(
     #    而幂等是「重复上报不产生第二份」的唯一保障。
     #    所以这里**不**把 llm_labeler 传给 label_event（那会覆盖 types）。
     labels = label_by_rules(summary, vocab=settings.TYPES_VOCAB or None)
+
+    # spec 071：**说话人兜底** —— 用户要求「事情必须至少一条主宾格边」。
+    #
+    # 为什么放在这里而不是各调用方：`speakers` 是 spec 069 A 加的参数，
+    # 但**调用方不传就没人补**。实测 53.7% 的卡因为实体抽不出来而没有边 ——
+    # 而其中 91.7% 的原文有 `xxx：` 前缀，说话人是明确的。
+    #
+    # 兜底只在 `speakers is None`（调用方**没表态**）时触发：
+    # 显式传空列表表示「我确认这条没有说话人」，尊重调用方。
+    #
+    # 用的全是项目自己的机制：`RawQuoteStore.texts_for` 拿原文
+    # （与 `_vector_text_for` 同一个用法）、`parse_speaker` 解析前缀。
+    if speakers is None and raw_quote_ids:
+        try:
+            from memory.core.speaker import parse_speaker
+            from memory.services.raw_quote import (
+                RawQuoteStore,
+                db_path_from_settings,
+            )
+
+            _store = RawQuoteStore(db_path_from_settings(settings))
+            _texts = _store.texts_for(namespace, list(raw_quote_ids))
+            _found: list[str] = []
+            for _t in _texts:
+                _sp = parse_speaker(_t)
+                if _sp and _sp not in _found:
+                    _found.append(_sp)
+            if _found:
+                speakers = _found
+                logger.debug(
+                    "说话人兜底 | %s 从 %d 条原文解析出 %d 人：%s",
+                    summary[:20], len(_texts), len(_found), _found[:3],
+                )
+        except Exception as exc:  # noqa: BLE001 - 兜底失败不阻断写卡
+            logger.warning("说话人兜底失败（忽略）: %s", exc)
+
     # spec 069 A：说话人直接注入 person 实体（不走 jieba）
     if speakers:
         from memory.services.labeler import merge_speaker_entities

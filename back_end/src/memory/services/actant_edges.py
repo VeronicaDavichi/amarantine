@@ -194,3 +194,43 @@ def write_actant_edges(
             logger.warning("宾格边写入失败 event=%s: %s", event_id, exc)
 
     return n_sub, n_pat
+
+def write_known_subjects(
+    session: Any,
+    *,
+    namespace: str,
+    event_id: str,
+    names: list[str],
+    created_at: str,
+    key_of: Any,
+) -> int:
+    """把**已确认的主体**建为主格边（不依赖 actions）。
+
+    用于重建图：原文前缀里的说话人是结构性事实（「这句话是谁说的」），
+    比从句子结构推 subject 更可靠。但它只有「是谁」，没有「做了什么」，
+    所以只能建主格边，不能建 ACTION 边。
+
+    Returns:
+        写入条数。失败返回 0（增强项）。
+    """
+    picked = [str(n).strip() for n in (names or ()) if str(n or "").strip()]
+    if not picked:
+        return 0
+    items = [
+        {"name": n, "key": key_of(n),
+         "subordination": DEFAULT_SUBJECT_SUBORDINATION}
+        for n in dict.fromkeys(picked)
+    ]
+    try:
+        session.run(
+            MERGE_SUBJECT_CYPHER,
+            namespace=namespace,
+            event_id=event_id,
+            created_at=created_at,
+            items=items,
+        ).consume()
+        return len(items)
+    except Exception as exc:  # noqa: BLE001 - 增强项
+        logger.warning("已知主体写入失败 event=%s: %s", event_id, exc)
+        return 0
+

@@ -274,3 +274,101 @@ CREATE (e)-[:INVOLVES {created_at: $created_at}]->(p)
 | `subject` / `patient` 的**真实值** | 现在是 `0.8` / `0.2` 固定起始值，不是 LLM 判的 |
 | `Person→Event` 的细粒度 | 同一张卡里多个人都是主格时，值全一样（没有「谁更主导」） |
 | 存量卡 | 3964 张卡没有 `actions`，重建也建不出主格/宾格边 |
+
+## 每卡至少一条主宾格边（用户约束）
+
+### 用户的约束
+
+> 事情必须要有至少一条主宾格边，不可能一件事情既不关系一个人
+> 也不关系一个物也没有造成任何对外物的影响
+
+### 现状（重建后）
+
+| 指标 | 重建前 | 修后 |
+|---|---|---|
+| 有任意边 | 1837（46.3%） | **3789（95.6%）** |
+| **有主格**（Person→Event） | 0（0%） | **1951（49.2%）** |
+| 完全没有边 | 2127（53.7%） | **175（4.4%）** |
+
+剩下 175 张全是匿名/系统消息：
+
+```
+evt_998f3d33 | 有新成员被邀请加入群聊
+evt_3c2d3c83 | 群主为多名群友授予…头衔
+evt_e130167e | 某人在头像上放了一只猪
+```
+
+主语是「有新成员」「某人」——**没有可归属的具体人**，4.4% 是合理边界。
+
+### 根因：实体抽取覆盖率只有 46.3%
+
+2127 张空边卡里，**1951 张（91.7%）的原文有 `xxx：` 前缀** ——
+说话人是明确的，只是 jieba 抽不出来。
+
+被抽不出的都是真实群友昵称：
+
+```
+胖吉小猫活力满满版    75 张
+往汐（北瑀家的鱼）    65 张
+谁给人取名叫猛虎嘉年华啊  61 张
+```
+
+带括号/emoji/口音的昵称，jieba 必然失败（spec 057 的老问题）。
+前缀是**结构性信号**，不依赖抽取。
+
+### 一个必须纠正的方法错误
+
+用户指出：
+
+> 应该用代码抽，别你自己抽，应该使用 amarantine 自己的代码机制抽
+
+我第一版在 `harness/rebuild_graph_from_cards.py` 里做了三件错事：
+
+| 错的做法 | 后果 |
+|---|---|
+| 裸 `sqlite3` 查原文 | 绕过 `RawQuoteStore`，主代码改了不跟着变 |
+| **伪造 `Action(verb="参与")`** | 污染动作层，让「同动作扩展」多一类假动词 |
+| 把抽取逻辑塞进 harness | 主代码修了它不会同步 |
+
+### 正确做法
+
+**兜底放进主路径**（`remember_event`），而不是 harness：
+
+```python
+if speakers is None and raw_quote_ids:
+    # speakers 是 spec 069 A 的参数，但调用方不传就没人补
+    store = RawQuoteStore(db_path_from_settings(settings))
+    texts = store.texts_for(namespace, list(raw_quote_ids))
+    speakers = [parse_speaker(t) for t in texts if parse_speaker(t)]
+```
+
+这样 **ingest / commit / memory_remember 全部自动满足**，
+不用每个调用方记得传。`speakers is None`（没表态）才兜底 ——
+显式传空列表表示「确认没有说话人」，尊重调用方。
+
+**失败不阻断写卡**（`except` 只告警）—— 兜底是增强项。
+
+### 主格边：显式传主体，不伪造动作
+
+存量卡没有 `actions`（schema 加字段之前），所以 `write_actant_edges`
+建不出主格边。修法是给 `write_event_node` 加 `extra_subjects` 参数：
+
+```
+write_event_node(card, extra_subjects=[说话人]) 
+  → Person -[INVOLVES {0.8}]-> Event
+```
+
+**为什么不伪造 `Action`**：伪造会让动作层多一类假动词
+（`verb="参与"`），污染「同动作扩展」。显式传 subject 是诚实的 ——
+我们只知道「这个人是这件事的主体」，不知道他做了什么。
+
+### 用时
+
+重建 3964 张卡从 221s 涨到 647s（每卡多跑一次 `label_by_rules`）。
+值得：覆盖率 46.3% → 95.6%。
+
+### 仍然缺的
+
+- **宾格方向**（`Event -[INVOLVES {sub}]-> Person`）对存量卡为 0 ——
+  它需要 `actions.patient`，而存量卡没有 actions。
+- 主格值统一 0.8（没有「谁更主导」的区分）。

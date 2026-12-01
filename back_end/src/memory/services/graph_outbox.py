@@ -685,6 +685,16 @@ def write_event_node(
     weaviate_id: str | None,
     context: str | None = None,
     driver: object | None = None,
+    #: 额外已知的**主体**（spec 071）。重建图时由调用方传入
+    #: 「原文前缀里确认的说话人」—— 那是结构性信号，不是猜的。
+    #:
+    #: **与 `card.actions` 的关系**：actions 里的 subject 是从句子结构推的
+    #: （谁做了什么），这里是「这句话是谁说的」—— 后者更可靠但没有动作内容。
+    #: 两者合并去重，都建主格边。
+    #:
+    #: 为什么不伪造 `Action(verb="参与")`：那会污染动作层，
+    #: 让「同动作扩展」多出一类假动词。
+    extra_subjects: list[str] | None = None,
 ) -> OutboxResult:
     """把事件卡同步成图节点，并**追加**这次提及产生的关系。
 
@@ -798,10 +808,24 @@ def write_event_node(
             #
             # 没有 subject/patient 的旧卡 → 这两组都是空 → 什么都不写，
             # 行为与加这个特性之前完全一致。
-            if card.actions:
+            if card.actions or extra_subjects:
                 try:
-                    from memory.services.actant_edges import write_actant_edges
+                    from memory.services.actant_edges import (
+                        write_actant_edges,
+                        write_known_subjects,
+                    )
 
+                    # 额外主体（重建时由调用方给的说话人）先建，
+                    # 再让 actions 推的主宾边补上细节。
+                    if extra_subjects:
+                        write_known_subjects(
+                            session,
+                            namespace=card.namespace,
+                            event_id=card.event_id,
+                            names=list(extra_subjects),
+                            created_at=params["created_at"],
+                            key_of=resolve_person_key,
+                        )
                     n_sub, n_pat = write_actant_edges(
                         session,
                         namespace=card.namespace,
