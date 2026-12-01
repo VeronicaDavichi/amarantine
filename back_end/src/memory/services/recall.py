@@ -1421,9 +1421,36 @@ def recall(
         materials = [_material(meta[eid], by_id[eid]) for eid in decision.selected]
 
         # 9.5) spec 051：把原文细节带进材料（开关关闭时零动作）
-        raw_material_trace = _attach_raw_quotes(
-            materials, namespace=namespace, settings=settings
-        )
+        # spec 071：**默认不附原文** —— 用户判断：
+        # 「查图查出来的广度应该足够……只有需要细节补充完善某事时，
+        #  才应当查原文，原文数据量相对较大，也会增加回复时参考的数据量」。
+        #
+        # 所以只有「找原文」或「要细节」时才把原文带进材料。
+        _want_detail, _detail_signal = False, ""
+        try:
+            from memory.core.query_kind import needs_detail
+
+            _want_detail, _detail_signal = needs_detail(
+                query, known_names=list(persons) + list(entities))
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("细节意图识别失败（忽略）: %s", exc)
+
+        if _want_detail:
+            raw_material_trace = _attach_raw_quotes(
+                materials, namespace=namespace, settings=settings)
+            raw_material_trace["detail_carried"] = True
+            raw_material_trace["detail_signal"] = _detail_signal or None
+        else:
+            # **默认路径**：只给摘要。原文会让回复的参考数据量暴涨，
+            # 而日常聊天不需要那么多字（用户判断）。
+            raw_material_trace = {
+                "raw_text_budget_chars": 0,
+                "raw_text_used_chars": 0,
+                "with_raw": 0,
+                "summary_only": len(materials),
+                "detail_carried": False,
+                "detail_signal": None,
+            }
 
         # 10) 召回计数回写（A13 / A19）
         # 只有进了返回集 **且** 分数达标才算「被用过」——

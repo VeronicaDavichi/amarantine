@@ -62,3 +62,45 @@ def is_original_lookup(
         if w in q:
             return True, w
     return False, ""
+
+#: 「要细节」的措辞 —— 用户要补充完善某事，需要原文
+_DETAIL_WORDS = (
+    "具体怎么说", "具体说", "详细", "细节", "展开", "说说看",
+    "怎么回事", "经过", "原原本本", "完整地说", "一字不差",
+    "原文怎么", "原话怎么", "到底怎么", "前因后果",
+)
+
+
+def needs_detail(
+    query: str, known_names: Iterable[str] | None = None
+) -> tuple[bool, str]:
+    """判断这次要不要把**原文**带进材料。
+
+    ## 用户的分工
+
+    > 查图查出来的广度应该足够……只有需要细节补充完善某事时，
+    > 才应当查原文。原文数据量相对较大，也会增加回复时参考的数据量。
+
+    Args:
+        query: 用户 query。
+        known_names: 已识别实体名（先挖掉，避免名字含触发词误判）。
+
+    Returns:
+        `(是否要细节, 命中的信号)`。
+
+    Note:
+        **找原文也算要细节** —— 用户要找那句话，当然得把原文给他看。
+    """
+    hit, sig = is_original_lookup(query, known_names=known_names)
+    if hit:
+        return True, f"找原文:{sig}"
+
+    q = str(query or "")
+    for name in (known_names or ()):
+        n = str(name or "").strip()
+        if n and n in q:
+            q = q.replace(n, " ")
+    for w in _DETAIL_WORDS:
+        if w in q:
+            return True, w
+    return False, ""
