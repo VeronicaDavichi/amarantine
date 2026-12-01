@@ -167,3 +167,87 @@ def test_semantics_covers_person_event() -> None:
         assert "主格" in sem.start_role
         assert "宾格" in sem.end_role
         assert pair in ASYMMETRIC, "事人关系要允许双向不同值"
+
+# ---------------------------------------------------------------- 均分
+
+
+def test_share_evenly_basic() -> None:
+    from memory.services.actant_edges import share_evenly
+
+    assert share_evenly(0.8, 1) == pytest.approx(0.8)
+    assert share_evenly(0.8, 2) == pytest.approx(0.4)
+    assert share_evenly(0.8, 4) == pytest.approx(0.2)
+
+
+def test_share_evenly_zero_people() -> None:
+    from memory.services.actant_edges import share_evenly
+
+    assert share_evenly(0.8, 0) == 0.0
+    assert share_evenly(0.8, -1) == 0.0
+
+
+def test_single_subject_keeps_full_value() -> None:
+    """单人时仍是 0.8 —— 与用户例子 `A -0.8-> B` 一致。"""
+    acts = [Action(verb="做", subject="甲", primary=True)]
+    subs, _ = actant_links(acts)
+    assert subs[0]["subordination"] == pytest.approx(0.8)
+
+
+def test_two_subjects_split_evenly() -> None:
+    """**用户要求**：没有谁更主导 → 大家均分。"""
+    acts = [
+        Action(verb="做", subject="甲", primary=True),
+        Action(verb="说", subject="乙", primary=True),
+    ]
+    subs, _ = actant_links(acts)
+    assert len(subs) == 2
+    assert subs[0]["subordination"] == pytest.approx(0.4)
+    assert subs[1]["subordination"] == pytest.approx(0.4)
+
+
+def test_three_subjects_split_evenly() -> None:
+    acts = [Action(verb="做", subject=n, primary=True)
+            for n in ("甲", "乙", "丙")]
+    subs, _ = actant_links(acts)
+    assert len(subs) == 3
+    for x in subs:
+        assert x["subordination"] == pytest.approx(0.8 / 3)
+
+
+def test_split_sums_to_total() -> None:
+    """**核心**：所有人加起来等于总权重，不是每人都有全额。"""
+    from memory.services.actant_edges import DEFAULT_SUBJECT_SUBORDINATION
+
+    for n in (1, 2, 3, 5):
+        acts = [Action(verb="做", subject=f"人{i}", primary=True)
+                for i in range(n)]
+        subs, _ = actant_links(acts)
+        total = sum(x["subordination"] for x in subs)
+        assert total == pytest.approx(DEFAULT_SUBJECT_SUBORDINATION), (
+            f"{n} 人主格总和 {total} ≠ {DEFAULT_SUBJECT_SUBORDINATION}"
+        )
+
+
+def test_patient_split_independent_from_subject() -> None:
+    """主宾**各自**按自己那一侧人数均分，不混在一起算。"""
+    acts = [
+        Action(verb="做", subject="甲", patient="丙", primary=True),
+        Action(verb="说", subject="乙", patient="丁", primary=True),
+    ]
+    subs, pats = actant_links(acts)
+    # 主格 2 人 → 各 0.4；宾格 2 人 → 各 0.1
+    assert subs[0]["subordination"] == pytest.approx(0.4)
+    assert pats[0]["subordination"] == pytest.approx(0.1)
+
+
+def test_known_subjects_split_evenly() -> None:
+    """重建路径（`write_known_subjects`）也要均分，不能写固定值。"""
+    import inspect
+
+    from memory.services import actant_edges
+
+    src = inspect.getsource(actant_edges.write_known_subjects)
+    assert "share_evenly" in src, "write_known_subjects 没用均分"
+    assert 'DEFAULT_SUBJECT_SUBORDINATION}' not in src, (
+        "还在写固定值"
+    )

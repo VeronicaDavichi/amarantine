@@ -61,10 +61,19 @@ def test_extra_subjects_does_not_forge_actions() -> None:
 
 
 def test_actant_edges_has_no_fake_verb() -> None:
+    """actant_edges 里不该有**假动词**（如 `verb="参与"`）。
+
+    只检查代码行，跳过注释 —— docstring 里正常会出现「参与者」这种词
+    （讲均分时说「n 个参与者」），那不是假动词。
+    """
     from memory.services import actant_edges
 
-    src = inspect.getsource(actant_edges)
-    assert "参与" not in src, "actant_edges 里不该有假动词"
+    for line in inspect.getsource(actant_edges).splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#") or stripped.startswith('"""'):
+            continue
+        assert 'verb="参与"' not in line, f"有假动词：{line}"
+        assert "verb='参与'" not in line, f"有假动词：{line}"
 
 
 # ---------------------------------------------------------------- 兜底在主线

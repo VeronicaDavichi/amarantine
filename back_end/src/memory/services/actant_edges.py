@@ -43,10 +43,37 @@ logger = logging.getLogger("memory.actant_edges")
 #: 边类型（复用 INVOLVES）
 EDGE_TYPE = "INVOLVES"
 
-#: 主格起始值：人主导这件事
+#: 主格的**总权重**：这条事件里「主导」这件事的份额总和。
+#:
+#: **按参与人数均分**，不是每人都有这个值 ——
+#: 3 个人共同主导时各得 `0.8/3`，加起来还是 0.8。
+#: 用户要求：「没有谁更主导就是这条线上大家均分，不要写固定值」。
 DEFAULT_SUBJECT_SUBORDINATION = 0.8
-#: 宾格起始值：这件事作用于人（「小害了自己」量级）
+#: 宾格的**总权重**：这件事对外部人/物的影响份额总和。
+#:
+#: 用户例子 `B -0.2-> A`（「小害了自己」）就是单人 0.2。
 DEFAULT_PATIENT_SUBORDINATION = 0.2
+
+
+def share_evenly(total: float, n: int) -> float:
+    """把总权重均分给 n 个参与者。
+
+    Args:
+        total: 总权重（单人时就是这个人拿到的值）。
+        n: 参与人数。
+
+    Returns:
+        每人份额。`n<=0` 返回 0。
+
+    Examples:
+        >>> share_evenly(0.8, 1)
+        0.8
+        >>> round(share_evenly(0.8, 2), 3)
+        0.4
+    """
+    if n <= 0:
+        return 0.0
+    return max(0.0, min(1.0, float(total))) / int(n)
 
 
 def actant_links(
@@ -74,6 +101,9 @@ def actant_links(
     subjects: list[dict[str, Any]] = []
     patients: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
+    # 先收集名字，最后按**各自人数**均分总权重
+    subject_names: list[str] = []
+    patient_names: list[str] = []
 
     for a in actions or ():
         if not bool(getattr(a, "primary", True)):
@@ -84,22 +114,21 @@ def actant_links(
         # 动作，既是他主责（主格），也是他受影响（宾格）—— 两边都该有边，
         # 只是方向不同（`甲 -0.8-> Event` 与 `Event -0.2-> 甲`）。
         # 去重靠 `seen`，靠的是「同一方向的同一个人只建一条」。
-        if sub:
-            key = ("subject", sub)
-            if key not in seen:
-                seen.add(key)
-                subjects.append({
-                    "name": sub,
-                    "subordination": validate_value(subject_sub),
-                })
-        if pat:
-            key = ("patient", pat)
-            if key not in seen:
-                seen.add(key)
-                patients.append({
-                    "name": pat,
-                    "subordination": validate_value(patient_sub),
-                })
+        if sub and ("subject", sub) not in seen:
+            seen.add(("subject", sub))
+            subject_names.append(sub)
+        if pat and ("patient", pat) not in seen:
+            seen.add(("patient", pat))
+            patient_names.append(pat)
+
+    # **按人数均分总权重** —— 不是每人写同一个固定值。
+    # 3 个人共同主导 → 各 0.8/3，加起来仍是 0.8。
+    sub_each = validate_value(share_evenly(subject_sub, len(subject_names)))
+    pat_each = validate_value(share_evenly(patient_sub, len(patient_names)))
+    subjects = [{"name": n, "subordination": sub_each}
+                for n in subject_names]
+    patients = [{"name": n, "subordination": pat_each}
+                for n in patient_names]
     return subjects, patients
 
 
@@ -216,10 +245,14 @@ def write_known_subjects(
     picked = [str(n).strip() for n in (names or ()) if str(n or "").strip()]
     if not picked:
         return 0
+    # **按人数均分** —— 与 `actant_links` 同一口径。
+    # 重建时一张卡常有多个说话人（群里多人对话），
+    # 每人都是主导的话，各得 0.8/N。
+    unique = list(dict.fromkeys(picked))
+    each = share_evenly(DEFAULT_SUBJECT_SUBORDINATION, len(unique))
     items = [
-        {"name": n, "key": key_of(n),
-         "subordination": DEFAULT_SUBJECT_SUBORDINATION}
-        for n in dict.fromkeys(picked)
+        {"name": n, "key": key_of(n), "subordination": each}
+        for n in unique
     ]
     try:
         session.run(
