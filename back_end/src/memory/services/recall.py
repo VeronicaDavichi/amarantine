@@ -621,6 +621,30 @@ def recall(
 
             return wrapper
 
+        def run_hierarchy():
+            """层级查询（spec 071）：按 `subordination` 走边。
+
+            - `down`：找下级/组成人员/子项 —— 顺正方向走
+            - `up`：找上级/所有者/父项 —— 顺反方向走
+
+            只在 query 有层级触发词时被注册（`_hier_dir` 非空）。
+            """
+            from memory.core.hierarchy import find_hierarchy
+
+            _names = list(persons) + list(entities)
+            if not _names or not _hier_dir:
+                return []
+            got = find_hierarchy(
+                _names, namespace, direction=_hier_dir,
+                settings=settings,
+                min_subordination=float(getattr(
+                    settings, "HIERARCHY_MIN_SUBORDINATION", 0.3)),
+                limit=int(getattr(settings, "HIERARCHY_LIMIT", 30)),
+            )
+            if not got.ok:
+                return []
+            return got.event_ids
+
         def run_intersection():
             """交集查询（spec 070）：找同时涉及一对有关系的实体的卡。
 
@@ -756,13 +780,28 @@ def recall(
         raw_text_on = bool(getattr(settings, "RAW_TEXT_INDEX_ENABLED", False))
         # spec 069 C：语义边扩展通道（可关）。它自己要发 embedding + N 次
         # 向量搜索，所以占一个并发槽。
+        # spec 071：层级意图识别。没有触发词就**不建 future** ——
+        # 无条件扩展会变成噪声源（069 C 的教训）。
+        _hier_dir = ""
+        if bool(getattr(settings, "HIERARCHY_ENABLED", True)):
+            try:
+                from memory.core.hierarchy import detect_direction
+
+                _det = detect_direction(
+                    query, known_names=list(persons) + list(entities))
+                if _det is not None:
+                    _hier_dir = _det.direction
+            except Exception as exc:  # noqa: BLE001 - 增强项
+                logger.debug("层级意图识别失败（忽略）: %s", exc)
+
         semantic_on = bool(getattr(settings, "SEMANTIC_EXPAND_ENABLED", False))
         # spec 070：交集查询默认**开** —— 它要求「同时涉及两端」，
         # 天然带约束，不会像 069 的并集那样噪。
         intersection_on = bool(getattr(
             settings, "INTERSECTION_ENABLED", True))
         workers = (3 + (1 if raw_text_on else 0)
-                   + (1 if semantic_on else 0))
+                   + (1 if semantic_on else 0)
+                   + (1 if _hier_dir else 0))
         pool = ThreadPoolExecutor(max_workers=workers)
         try:
             futures = {
@@ -781,6 +820,14 @@ def recall(
             # spec 070 修正：交集**不进 RRF**（实测进 RRF 会挤掉 41 条、
             # 新增 0 条 —— 与 069 C 同一个毛病：重复投票稀释排名）。
             # 它改为在 `_finish` 里做「候选补充」，见 `_apply_intersection`。
+
+            # spec 071：层级通道。**可以**进 RRF —— 它返回的是
+            # 「只涉及锚点、不涉及另一端」的卡，别的通道找不到，
+            # 不构成重复投票。
+            if _hier_dir:
+                futures["hierarchy"] = pool.submit(
+                    _timed("hierarchy", run_hierarchy)
+                )
             done, not_done = wait(futures.values(), timeout=budget / 1000.0)
 
             for name, future in futures.items():
@@ -872,6 +919,15 @@ def recall(
         # spec 070 修正：交集不再是通道（见 `_apply_intersection`）。
         intersection_trace: dict[str, Any] = {
             "intersection_enabled": intersection_on,
+        }
+
+        # spec 071：层级通道。按从属方向走，返回「只有锚点」的卡。
+        hier_ids = channel_results.get("hierarchy") or []
+        if hier_ids:
+            channels["hierarchy"] = list(hier_ids)
+        hierarchy_trace: dict[str, Any] = {
+            "hierarchy_direction": _hier_dir or None,
+            "hierarchy_hits": len(hier_ids),
         }
 
         # spec 059：收集倒排原始分数，留给「rerank 不可用」时的精排用。
@@ -1278,6 +1334,8 @@ def recall(
                     **semantic_trace,
                     # spec 070：交集通道的可解释性
                     **intersection_trace,
+                    # spec 071：层级通道的可解释性
+                    **hierarchy_trace,
                     # spec 059：倒排精排有没有真的起作用 —— 看 inverted_covered
                     # （多少候选带 BM25 分）。为 0 说明倒排在这一查里没话语权。
                     **_inv_trace,

@@ -87,14 +87,14 @@ transitions:
 
 ## Plan
 
-- [ ] T1 `core/subordination.py`：语义表 + `semantics_for()` + `is_valid()`
+- [x] T1 `core/subordination.py`：语义表 + `semantics_for()` + `check_edge()`
 - [x] T2 `graph_outbox.py`：边写入时带 `subordination`（含校验）
 - [x] T3 `llm_labeler`：抽取关系时同时给 `subordination`
 - [x] T4 `build_relations.py`：陈述通道透传
-- [ ] T5 `core/graph_ops.py`：`find_hierarchy()`（按 subordination 走边）
-- [ ] T6 `recall.py`：层级查询通道（识别意图 + 走边）
-- [ ] T7 单测：语义表覆盖、0 值合法、双向不同值、越界拒绝
-- [ ] T8 真实数据验证 + 文档
+- [x] T5 `core/hierarchy.py`：`find_hierarchy()`（按 subordination 走边）
+- [x] T6 `recall.py`：层级查询通道（意图守卫 + 走边）
+- [x] T7 单测 29 条（语义表/0 值/双向/越界/意图误判）
+- [x] T8 验证（v2 现状 + 可控数据验逻辑）
 
 ## Test
 
@@ -211,3 +211,102 @@ T2/T3/T4（2026-12-01）。T1 地基（`core/subordination.py`）未改一个字
   等语义边进主链路时要补上，`split_by_subordination()` 可直接复用。
 - `SUBORDINATION_LABEL_ENABLED` 用 `getattr(settings, ..., True)` 读，没写进
   `config.py`（避免与并行改动冲突，同 `EMOTION_LABEL_ENABLED` 的读法）。
+
+## 查询侧实施记录（主代理）
+
+### 语义表 + 校验（T1）
+
+`core/subordination.py` 把用户给的 6 类关系落成 `(起,止) 类型 → (起始角色, 结束角色)`：
+
+```
+Person→Person    上级/长辈  ↔ 下级/晚辈      0=平级 ✓  允许双向不同 ✗
+Entity→Person    所有者     ↔ 组成人员        0=平级 ✓  允许双向不同 ✗
+Entity→Entity    附属物     ↔ 包括物          0=平级 ✓  允许双向不同 ✗
+Event→Event      子项       ↔ 父项            0=平级 ✓  允许双向不同 ✗
+Event→Person     主格       ↔ 宾格            允许双向不同 ✓
+Entity→Event     主格       ↔ 宾格            允许双向不同 ✓
+Person→Entity    主格       ↔ 宾格            允许双向不同 ✓（现有 OWNS）
+Person→Event     主格       ↔ 宾格            允许双向不同 ✓
+```
+
+最后两行是用户表里没列但**现有谓词必需**的组合（`OWNS`/`MAINTAINS` 是
+Person→Entity）。
+
+`check_edge()` 是唯一校验点，负责：
+- 值必须 0–1（NaN / 字符串 / 越界都拒）
+- 人人/物物/事事**不允许双向都有正值**（否则是「互为上级」矛盾）
+- 事人/物事允许双向不同值（用户例子 `A -0.8→ B` + `B -0.2→ A`）
+
+### 层级查询（T5/T6）
+
+```
+query → detect_direction() 识别 down/up
+     → find_hierarchy() 顺 subordination 走一层
+     → 返回「只涉及锚点、不涉及另一端」的卡
+```
+
+**为什么要求「只涉及锚点」**：如果一张卡同时涉及两端，普通 graph 通道
+早已找到它，层级查询再返回就是**重复投票**（spec 069 C 的教训）。
+
+**为什么要有意图守卫**：只有 query 出现层级触发词
+（下级/上级/子项/包含/属于…）才注册这一路。
+无条件扩展 = 噪声放大器。
+
+### 可控数据验证（v2 没有真实层级数据）
+
+v2 的 13 条边里只有 1 条正从属值（`张图 -MAINTAINS-> kk` 0.70），
+其余 12 条 `COLLABORATES_WITH` 都是 0（平级，正确）。
+所以造了临时 namespace 验证逻辑：
+
+```
+数据：上级甲 -0.9-> 下级乙；上级甲 -0.0-> 平级丙
+      e1 只涉及甲 / e2 同时涉及甲乙 / e3 只涉及丙 / e4 只涉及乙
+
+down（甲 → 下级）: hits=1  只返回 e1
+  ✓ 找到「只涉及甲」的卡
+  ✓ 排除 e2（同时涉及甲乙 —— 别的通道能找）
+  ✓ 排除 e3（平级丙，sub=0 不走）
+
+up（乙 → 上级）:   hits=1  只返回 e4
+  ✓ 找到「只涉及乙」的卡（乙的上级是甲）
+
+阈值 min_sub=0.95: hits=0  ✓ 0.9 的边被挡
+```
+
+### 修掉一个真 bug：实体名里的层级词会被误判
+
+「**上级**甲的下级是谁」—— 原实现先匹配到「上级」→ 判成 `up`，
+但用户问的是「甲的下级」，应该是 `down`。
+
+修法：`detect_direction(query, known_names=...)` **先把已知实体名
+从 query 里挖掉**再找触发词。recall 里传 `persons + entities`。
+
+已补 3 条测试锁住。
+
+### 一个诚实的说明：v2 现在没有层级数据
+
+`COLLABORATES_WITH` 是人人关系 → 默认从属 0（平级），这是**正确**的。
+真实的上下级关系需要语料里出现「X 是 Y 的领导」「A 带 B」这类表述，
+由 LLM 抽取时才产生。
+
+所以层级通道现在「逻辑正确、无数据可查」。这不是 bug，
+是数据还没积累到。
+
+### 与其它通道的关系
+
+| 通道 | 靠什么找 | 进 RRF？ |
+|---|---|---|
+| vector / bm25 / raw_text | 内容相似 | ✅ |
+| graph | 实体直连 | ✅ |
+| intersection（070） | 两实体间有关系 | ❌ 候选补充 |
+| union（070） | 顺藤摸瓜 | ❌ 分数修正 |
+| **hierarchy（本 spec）** | **从属方向** | ✅ 可进 |
+
+层级通道能进 RRF，因为它返回的卡**别的通道找不到**
+（要求「只涉及锚点」），不构成重复投票。
+
+### 已知缺口
+
+- 跨批次的反向矛盾查不到（写侧只保证「同一批不自相矛盾」）
+- 多跳（A 的下级的下级）没做 —— 会衰减且延迟高
+- 真实层级数据还没产生，`SUBORDINATION_LABEL_ENABLED` 已落字段但沿未跑出数据

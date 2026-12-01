@@ -1,6 +1,6 @@
 # 配置项参考
 
-由 `harness/gen_config_doc.py` 从 `back_end/config.py` 自动生成，共 **123** 项。
+由 `harness/gen_config_doc.py` 从 `back_end/config.py` 自动生成，共 **127** 项。
 
 > **注释为空的项表示源码里没写说明** —— 不是这里漏了。
 > 修改任何一项前先读对应 spec；标「不要改」的项改动会破坏数据一致性。
@@ -125,7 +125,7 @@
 |---|---|---|
 | `CONTEXT_TOKEN_BUDGET` | `3000` |  |
 
-## 其他（73 项）
+## 其他（77 项）
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
@@ -150,6 +150,9 @@
 | `GRAPH_HUB_DEGREE` | `8` |  |
 | `GRAPH_TIMEOUT_MS` | `200` | ---------- 召回：超时 ----------；: 图通道超时。 |
 | `GUIDE_CHECK_CRON` | `'0 9 * * 1'` | ---------- 运维 ---------- |
+| `HIERARCHY_ENABLED` | `True` | ---------- 层级查询（spec 071）----------；；按边上的 subordination（从属矢量）走一层，找「只涉及锚点、；不涉及另一端」的卡 —— 那是内容相似度找不到的。；；**只在 query 有层级触发词时启用**（下级/上级/子项/包含/属于…）。；无条件扩展 = 噪声放大器（spec 069 C 的教训）。 |
+| `HIERARCHY_LIMIT` | `30` | : 最多返回几条 |
+| `HIERARCHY_MIN_SUBORDINATION` | `0.3` | : 低于此从属值视为平级，不走 |
 | `IDENTITY_DIR` | `Field(default='')` | 权威成员表目录（`export_qq_identities.py` 的产物）。留空用默认位置。 |
 | `IMAGE_CAPTION_ENABLED` | `False` | ---------- 图片视觉概括（spec 056）----------；；**只在实时入口生效**：历史灌入不追溯（实测历史图只有 1% 能定位到文件）。；关掉时行为与没有这个特性完全一致：图片消息只存 `[图片] <hash>` 占位符。 |
 | `IMAGE_CAPTION_MAX_TOKENS` | `1500` | : 概括结果长度上限。；:；: **不能用小值**：带 thinking 的模型（deepseek-v4-flash 等）会把思考；: 也算进 max_tokens，320 会让它「想完就没额度输出」，直接空返回。；: 实测 320 时 3 张图失败 2 张，1500 时 3/3 成功。；: 提示词本身要求 40 字内，这里给宽松额度只为容纳思考过程。 |
@@ -190,6 +193,7 @@
 | `SEMANTIC_EXPAND_MAX` | `3` | : 实际去搜索的实体数上限（每个一次向量搜索，3 个在预算内可控） |
 | `SEMANTIC_EXPAND_MIN_CONFIDENCE` | `0.6` | : 低于此强度的边**直接跳过**，不发起向量搜索（省延迟） |
 | `SQLITE_WAL` | `True` |  |
+| `SUBORDINATION_LABEL_ENABLED` | `True` | : 是否让 LLM 判从属值（spec 071 抽取）。关掉则只用谓词默认值。；:；: 用 getattr 读的地方给了默认 True，但**必须在 Settings 里落字段** ——；: 否则它不出现在 config-reference、也不受 .env 控制，等于隐形开关。 |
 | `TOKENIZER` | `'cl100k_base'` |  |
 | `TYPES_VOCAB` | `Field(default_factory=list)` | ---------- 标签 ---------- |
 | `UNION_EXPANSION_ANCHORS` | `5` | : 用前几张命中卡当锚点 |

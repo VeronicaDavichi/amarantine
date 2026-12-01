@@ -148,6 +148,25 @@ class Settings(BaseSettings):
     #: 「指标不掉」的前提下白拿 3.5 条材料。取 0.5 而不是 0.4：
     #: 偏离原值更少，且 0.5 以下已触底（0.4 与 0.5 结果一致）。
 
+    #: 是否让 LLM 判从属值（spec 071 抽取）。关掉则只用谓词默认值。
+    #:
+    #: 用 getattr 读的地方给了默认 True，但**必须在 Settings 里落字段** ——
+    #: 否则它不出现在 config-reference、也不受 .env 控制，等于隐形开关。
+    SUBORDINATION_LABEL_ENABLED: bool = True
+
+    # ---------- 层级查询（spec 071）----------
+    #
+    # 按边上的 subordination（从属矢量）走一层，找「只涉及锚点、
+    # 不涉及另一端」的卡 —— 那是内容相似度找不到的。
+    #
+    # **只在 query 有层级触发词时启用**（下级/上级/子项/包含/属于…）。
+    # 无条件扩展 = 噪声放大器（spec 069 C 的教训）。
+    HIERARCHY_ENABLED: bool = True
+    #: 低于此从属值视为平级，不走
+    HIERARCHY_MIN_SUBORDINATION: float = 0.3
+    #: 最多返回几条
+    HIERARCHY_LIMIT: int = 30
+
     # ---------- 交集查询（spec 070）----------
     #
     # 「A 和 B 之间有 0.8 的关系」这件事**本身就是证据**，与「某个内容
