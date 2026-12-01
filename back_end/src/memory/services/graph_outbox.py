@@ -402,13 +402,73 @@ RETURN t
 """
 
 #: event-event 边：共享 Person 或 Entity 的两个 Event 连一条，**只追加**
+#: 事件-事件关联：**子项包含**，不是「共享实体」（spec 073 修正）。
+#:
+#: ## 用户指出的错误
+#:
+#: 旧规则是「共享至少一个 Person 或 Entity 就连边」—— 那是**有交集**，
+#: 而子项关系是**包含**。共享「图片」的 411 个事件两两相连 → 5 万条假边，
+#: 图被连成一个大网（两跳扩展因此在事件间乱窜）。
+#:
+#: ## 正确规则
+#:
+#: > 事事只有明确了 a 事是 b 事的一个子项才会关联，
+#: > a 事的 who when where 都应该是 b 的子集（可以不是真子集）
+#:
+#: 所以：`a.who ⊆ b.who ∧ a.when ⊆ b.when`，且要求**真子集**
+#: （互含不构成父子关系）。
+#:
+#: ## 为什么用 `time_start`/`time_end` 而不是 `date_start`
+#:
+#: 用户指出「时间应当从判定进来的第一条原文时分秒一直记录到最后一条」。
+#: 实测日粒度下 **3964/3964 全是单日**，`when ⊆ when` 同日全通过 ——
+#: 子项判据完全失效（9142 条假边）。换成秒精度后只剩 **17 条**
+#: （降 99.97%），且抽样全是真实包含。
+#:
+#: ## who 只用非泛词
+#:
+#: 用户说「泛词……不从它出发构成任何关联关系」。泛词（图片/群友/代词）
+#: 属于任意事件，共享它们不构成事实。
 LINK_RELATED_CYPHER = """
 MATCH (e:Event {namespace: $namespace, event_id: $event_id})
-MATCH (e)-[:MENTIONS|INVOLVES]->()<-[:MENTIONS|INVOLVES]-(other:Event {namespace: $namespace})
+WHERE e.time_start IS NOT NULL
+// 候选：与本事件共享至少一个**非泛词**节点的其它事件（缩小比较范围）
+MATCH (e)-[:MENTIONS|INVOLVES]->(shared)<-[:MENTIONS|INVOLVES]-(other:Event {namespace: $namespace})
 WHERE other.event_id <> e.event_id
+  AND other.time_start IS NOT NULL
+  AND coalesce(shared.name, '') <> ''
+  AND NOT shared.name IN $generic
 WITH DISTINCT e, other
+// ① e 的所有 who 都在 other 里（子集）
+WHERE NOT EXISTS {
+  MATCH (e)-[:MENTIONS|INVOLVES]->(x)
+  WHERE coalesce(x.name, '') <> ''
+    AND NOT x.name IN $generic
+    AND NOT EXISTS { MATCH (other)-[:MENTIONS|INVOLVES]->(x) }
+}
+// ② e 的**时间区间**在 other 内（秒精度）
+AND other.time_start <= e.time_start
+AND coalesce(other.time_end, other.time_start)
+    >= coalesce(e.time_end, e.time_start)
+// ③ **真子集**：other 不能也 ⊆ e（互含不构成父子）
+AND NOT (
+  NOT EXISTS {
+    MATCH (other)-[:MENTIONS|INVOLVES]->(y)
+    WHERE coalesce(y.name, '') <> ''
+      AND NOT y.name IN $generic
+      AND NOT EXISTS { MATCH (e)-[:MENTIONS|INVOLVES]->(y) }
+  }
+  AND e.time_start <= other.time_start
+  AND coalesce(e.time_end, e.time_start)
+      >= coalesce(other.time_end, other.time_start)
+  AND (other.time_start < e.time_start
+       OR coalesce(other.time_end, other.time_start)
+          < coalesce(e.time_end, e.time_start))
+)
+WITH DISTINCT e, other
+ORDER BY other.time_end DESC, other.event_id
 LIMIT $max_links
-CREATE (e)-[:RELATED {kind: 'shared_node', created_at: $created_at}]->(other)
+CREATE (e)-[:RELATED {kind: 'sub_item', created_at: $created_at}]->(other)
 RETURN count(*)
 """
 
@@ -654,6 +714,31 @@ def _partition_alias_claims(
     return items, skipped
 
 
+
+#: 泛词集合缓存（按 settings 对象 id）。
+#:
+#: 为什么缓存：`write_event_node` 一次重建要调用近 4000 次，
+#: 每次都重新拼集合纯属浪费。
+_GENERIC_CACHE: frozenset[str] | None = None
+_GENERIC_CACHE_KEY: int | None = None
+
+
+def _generic_terms_for(settings: object) -> frozenset[str]:
+    """当前生效的泛词集合（spec 073）。
+
+    泛词保留为事件属性，但**不作为事件-事件关联的依据**
+    —— 用户说「泛词……不从它出发构成任何关联关系」。
+    """
+    global _GENERIC_CACHE, _GENERIC_CACHE_KEY
+    key = id(settings)
+    if _GENERIC_CACHE_KEY != key or _GENERIC_CACHE is None:
+        from memory.core.generic_terms import generic_terms
+
+        _GENERIC_CACHE = generic_terms(settings)
+        _GENERIC_CACHE_KEY = key
+    return _GENERIC_CACHE
+
+
 def _split_entities(
     card: EventCard,
 ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
@@ -735,6 +820,16 @@ def write_event_node(
             "summary": card.summary,
             "date_start": day.isoformat(),
             "date_end": card.date_end.isoformat() if card.date_end else None,
+            # spec 073：秒精度时间区间。子项判据（who/when 子集）用它 ——
+            # 日粒度下 100% 事件是单日，when 毫无区分度。
+            "time_start": (
+                card.time_start.isoformat()
+                if getattr(card, "time_start", None) else None
+            ),
+            "time_end": (
+                card.time_end.isoformat()
+                if getattr(card, "time_end", None) else None
+            ),
             "types": list(card.types),
             "importance": card.importance,
             "pinned": card.pinned,
@@ -749,6 +844,8 @@ def write_event_node(
             "time_month": f"{day.year:04d}-{day.month:02d}",
             # 语义边饱和公式的时间常数（spec 069 B）
             "tau": _edge_tau(settings),
+            # spec 073：泛词不参与关联判定（用户：不从它出发构成任何关联）
+            "generic": list(_generic_terms_for(settings)),
         }
         persons, entities = _split_entities(card)
         # spec 044 T4：写图侧也要过滤 —— 重放用的是**卡上已存的 entities**，

@@ -298,6 +298,26 @@ def remember_event(
     #
     # 用的全是项目自己的机制：`RawQuoteStore.texts_for` 拿原文
     # （与 `_vector_text_for` 同一个用法）、`parse_speaker` 解析前缀。
+    # spec 073：秒精度时间区间（用户：「时间应当从判定进来的第一条原文
+    # 时分秒一直记录到最后一条时分秒区间」）。
+    #
+    # `date_start` 只有日粒度 —— 实测 3964 张卡全是单日，
+    # 导致「a.when ⊆ b.when」这个子项判据完全失效。原文 ts 有秒精度。
+    _time_start = _time_end = None
+    if raw_quote_ids:
+        try:
+            from memory.services.raw_quote import (
+                RawQuoteStore as _RQS,
+                db_path_from_settings as _dbfs,
+            )
+
+            _stamps = _RQS(_dbfs(settings)).times_for(
+                namespace, list(raw_quote_ids))
+            if _stamps:
+                _time_start, _time_end = _stamps[0], _stamps[-1]
+        except Exception as exc:  # noqa: BLE001 - 兜底失败不阻断写卡
+            logger.debug("取原文时间区间失败（忽略）: %s", exc)
+
     if speakers is None and raw_quote_ids:
         try:
             from memory.core.speaker import parse_speaker
@@ -376,6 +396,9 @@ def remember_event(
         event_id=event_id,
         date_start=date_range.start,
         date_end=date_range.end,
+        # spec 073：秒精度时间区间（原文 ts 的 min..max）
+        time_start=_time_start,
+        time_end=_time_end,
         # spec 040：消息时间与事件时间分开存，来源可追溯（不进 event_id 哈希）
         msg_time=msg_time,
         time_source=time_source,

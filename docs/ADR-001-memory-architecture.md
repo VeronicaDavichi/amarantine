@@ -61,6 +61,7 @@
 | `namespace` | text | **agent 域隔离键**，由 `X-Agent-Key` 派生；写入必填，所有查询强制过滤 |
 | `event_id` | text | 内容哈希主键，**含 namespace**，生成规则见下 |
 | `date_start` / `date_end` | date / date(null) | `date_end=null` 表示持续中 |
+| `time_start` / `time_end` | datetime / datetime(null) | **秒精度**时间区间（spec 073）。取自原文 ts 的 min..max。`date_*` 只有日粒度，实测 3964/3964 全是单日，导致「a.when ⊆ b.when」的子项判据失效 |
 | `types` | text[] | 多标签，受控词表 |
 | `entities` | object[] | `[{name, kind}]`，`name` 规范化后与图节点对齐 |
 | `summary` | text | 事件卡摘要（向量化字段）。**必须具体**：谁、做了什么、结果如何；禁止抽象概括，否则向量与其它卡糊在一起 |
@@ -986,6 +987,8 @@ MCP 的 `initialize` 响应可带 `instructions` 字段，运行时直接投给 
     "event_id":   { "type": "string", "pattern": "^evt_[0-9a-f]{16}$" },
     "date_start": { "type": "string", "format": "date" },
     "date_end":   { "type": ["string", "null"], "format": "date" },
+    "time_start": { "type": ["string", "null"], "format": "date-time" },
+    "time_end":   { "type": ["string", "null"], "format": "date-time" },
     "types":      { "type": "array", "minItems": 1, "items": { "type": "string" } },
     "entities": {
       "type": "array",

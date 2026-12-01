@@ -329,6 +329,35 @@ class RawQuoteStore:
             con.close()
         return {r["quote_id"]: (r["text"] or "") for r in rows}
 
+    def times_for(
+        self, namespace: str, quote_ids: list[str]
+    ) -> list[datetime]:
+        """取这批原文的**时间戳**（秒精度，升序）。
+
+        spec 073：事件的时间区间 = 这批原文 ts 的 min..max。
+        `date_start` 只有日粒度，同日事件无法区分 —— 秒精度才对得上
+        「a 的 when 是 b 的子集」这个判据。
+
+        Returns:
+            解析失败的时间戳被跳过（不阻断）；全部失败返回空列表。
+        """
+        ids = [str(q) for q in (quote_ids or []) if q]
+        if not ids:
+            return []
+        marks = ",".join("?" * len(ids))
+        sql = (
+            f"SELECT ts FROM raw_quote WHERE namespace = ? "
+            f"AND quote_id IN ({marks}) AND ts IS NOT NULL AND ts <> ''"
+        )
+        out: list[datetime] = []
+        with self._connect() as con:
+            for (raw,) in con.execute(sql, [namespace, *ids]):
+                got = _parse_ts(raw)
+                if got is not None:
+                    out.append(got)
+        out.sort()
+        return out
+
     def texts_for(self, namespace: str, quote_ids: list[str]) -> list[str]:
         """按给定顺序取原文文本（**一次查询**，不要循环调 `get`）。
 
