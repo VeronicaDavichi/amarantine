@@ -49,6 +49,7 @@ from memory.services.relations import (  # noqa: E402
 BEHAVIOR_CYPHER = """
 MATCH (p:Person {namespace: $namespace})<-[:INVOLVES]-(e:Event)-[:ACTION]->(a:Action)
 MATCH (e)-[:MENTIONS]->(m)
+WHERE p.name <> m.name
 RETURN p.name AS person, a.verb AS verb, m.name AS target,
        e.event_id AS event_id, e.date_start AS date
 """

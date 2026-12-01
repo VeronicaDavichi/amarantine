@@ -32,7 +32,10 @@ from memory.core.dynamic_k import Candidate, decide_k
 from memory.core.rrf import rrf_fuse
 from memory.core.scoring import normalize_relevance, weighted_score
 from memory.core.time_resolver import DateRange, resolve_from_query
-from memory.services.embedding import EmbeddingError
+from memory.services.embedding import EmbeddingError, embed_texts
+# ↑ `embed_texts` 是 spec 069 C 的语义扩展通道用的。
+# **必须在模块级导入** —— 在函数内 import 会遮蔽模块级符号，
+# 而完全没导入则抛 NameError 被 except 吞掉（静默失效，比报错更难查）。
 from memory.services.graph_search import search_by_entities
 from memory.services.labeler import extract_entities
 from memory.core.chunker import keep_top_n
@@ -419,6 +422,71 @@ def recall(
 
             return wrapper
 
+        def run_semantic():
+            """语义边扩展 → 相关实体 → 再向量搜索 → 分数乘强度（spec 069 C）。
+
+            ## 用户的原始要求
+
+            > 语义边带出来的信息要再进向量库搜索，其向量值需要乘语义边强度，
+            > 语义边强度很低的直接就别乘了，反正也 hit 不到它
+
+            ## 实现要点
+
+            - `min_confidence` 以下的边**直接跳过**，不发起向量搜索（省延迟）
+            - 最多扩 `max_expand` 个实体（每个都要一次向量搜索）
+            - 分数 **乘** confidence（弱边的结果自然排后）
+            - 失败返回空列表 —— 增强项不能拖垮主流程
+            """
+            from memory.core.semantic_expand import expand_semantic_neighbors
+
+            _seeds = list(persons) + list(entities)
+            if not _seeds:
+                return []
+            exp = expand_semantic_neighbors(
+                _seeds, namespace, settings=settings,
+                min_confidence=float(getattr(
+                    settings, "SEMANTIC_EXPAND_MIN_CONFIDENCE", 0.6)),
+                limit=int(getattr(settings, "SEMANTIC_EXPAND_LIMIT", 20)),
+            )
+            if not exp.ok or not exp.entities:
+                return []
+            picks = exp.entities[: int(getattr(
+                settings, "SEMANTIC_EXPAND_MAX", 3))]
+            # 批量编码：一次请求给多个实体名，比逐个 encode 快得多
+            try:
+                vecs = embed_texts([e.name for e in picks], settings)
+            except Exception as exc:  # noqa: BLE001 - 增强项
+                # 用 warning 不用 debug：这条通道静默失效过一次
+                # （embed_texts 没导入 → NameError 被吞 → 永远返回空却没人发现）
+                logger.warning("语义扩展编码失败（本路返回空）: %s", exc)
+                return []
+            best: dict[str, float] = {}
+            for ent, vec in zip(picks, vecs):
+                try:
+                    hits = active_store.search_near_vector(
+                        vec, namespace,
+                        limit=int(getattr(
+                            settings, "SEMANTIC_EXPAND_HITS", 30)),
+                        date_from=date_from,
+                        timeout_s=_vec_timeout,
+                    )
+                except Exception as exc:  # noqa: BLE001 - 单实失败跳过
+                    logger.debug("语义扩展搜索失败 %s: %s", ent.name, exc)
+                    continue
+                for h in hits:
+                    eid = str(h.get("event_id") or "")
+                    if not eid:
+                        continue
+                    try:
+                        sc = float(h.get("score") or 0.0) * ent.confidence
+                    except (TypeError, ValueError):
+                        continue
+                    if sc > best.get(eid, 0.0):
+                        best[eid] = sc
+            # 按分数降序，返回 event_id 列表（与其它通道同形）
+            return [eid for eid, _ in sorted(
+                best.items(), key=lambda kv: (-kv[1], kv[0]))]
+    
         def run_vector():
             return active_store.search_near_vector(
                 query_vec,
@@ -456,7 +524,10 @@ def recall(
         # spec 051：第 4 路（原文 BM25）。**开关关闭时不建 future** ——
         # 这样「关掉时行为逐条一致」是结构上成立的，不靠运行时 if 兜。
         raw_text_on = bool(getattr(settings, "RAW_TEXT_INDEX_ENABLED", False))
-        workers = 4 if raw_text_on else 3
+        # spec 069 C：语义边扩展通道（可关）。它自己要发 embedding + N 次
+        # 向量搜索，所以占一个并发槽。
+        semantic_on = bool(getattr(settings, "SEMANTIC_EXPAND_ENABLED", True))
+        workers = 3 + (1 if raw_text_on else 0) + (1 if semantic_on else 0)
         pool = ThreadPoolExecutor(max_workers=workers)
         try:
             futures = {
@@ -467,6 +538,10 @@ def recall(
             if raw_text_on:
                 futures["raw_text"] = pool.submit(
                     _timed("raw_text", run_raw_text)
+                )
+            if semantic_on:
+                futures["semantic"] = pool.submit(
+                    _timed("semantic", run_semantic)
                 )
             done, not_done = wait(futures.values(), timeout=budget / 1000.0)
 
@@ -539,6 +614,22 @@ def recall(
         # 图通道是实体扩展，天然带有相关性假设，不额外设闸
         if graph_hits is not None and getattr(graph_hits, "event_ids", None):
             channels["graph"] = list(graph_hits.event_ids)
+
+        # spec 069 C：语义边扩展通道。
+        #
+        # 它返回的是**已经排好序的 event_id 列表**（分数已乘过边强度），
+        # 所以这里不做额外闸门 —— 阈值在 `run_semantic` 里按 confidence 做过了。
+        #
+        # ⚠️ 这一路**必须显式写进 channels**：channels 是逐通道手工拼的，
+        # 只注册 future 不组装的话，通道跑了（channel_ms 有数）却不出现在
+        # 结果里 —— 我第一次就是这么漏的，花了半小时才定位。
+        sem_hits = channel_results.get("semantic") or []
+        if sem_hits:
+            channels["semantic"] = list(sem_hits)
+        semantic_trace: dict[str, Any] = {
+            "semantic_enabled": semantic_on,
+            "semantic_hits": len(sem_hits),
+        }
 
         # spec 059：收集倒排原始分数，留给「rerank 不可用」时的精排用。
         #
@@ -648,7 +739,10 @@ def recall(
             # 为什么 degraded=True 而不只是 partial：partial 只说「有通道没回来」，
             # 但这次是**全部**没回来，结果完全不可信。也不能抛 503 ——
             # 超时不等于服务挂（真挂已经在上面的 WeaviateStoreError 里 503 了）。
-            all_timeout = partial and not channel_results
+            # **`any(...values())` 而不是 `not channel_results`** ——
+            # 通道即使返回空列表也会在 dict 里占一个 key，
+            # 只看 dict 非空会把「全部超时」误判成「有候选但都不像」。
+            all_timeout = partial and not any(channel_results.values())
             return _finish(
                 RecallResult(
                     materials=[],
@@ -937,6 +1031,8 @@ def recall(
                     **raw_material_trace,
                     # spec 062：屏蔽过滤的可解释性 —— 过滤了多少名字/多少卡
                     **block_trace,
+                    # spec 069 C：语义扩展通道的可解释性
+                    **semantic_trace,
                     # spec 059：倒排精排有没有真的起作用 —— 看 inverted_covered
                     # （多少候选带 BM25 分）。为 0 说明倒排在这一查里没话语权。
                     **_inv_trace,
