@@ -677,6 +677,53 @@ class WeaviateStore:
 
     # ---------- 全量列举（M5 管理接口用） ----------
 
+    def entity_names_of(
+        self, namespace: str, event_ids: list[str]
+    ) -> list[str]:
+        """批量取一批卡涉及的实体名（去重，spec 070 并集扩展的锚点）。
+
+        ## 为什么要批量
+
+        并集扩展要从「已命中的 top-K 卡」里拿实体做锚点。
+        逐卡查是 K 次 IO；一次 `ContainsAny` 拿全。
+
+        Args:
+            event_ids: 卡 id 列表（空则返回空）。
+
+        Returns:
+            去重后的实体名列表。**失败返回空列表** —— 扩展是增强项。
+        """
+        ids = [str(e) for e in (event_ids or []) if str(e or "").strip()]
+        if not ids:
+            return []
+        quoted = ", ".join(json.dumps(i, ensure_ascii=False) for i in ids)
+        where = (
+            "{operator: And, operands: ["
+            '{path: ["namespace"], operator: Equal, valueText: '
+            + json.dumps(namespace, ensure_ascii=False) + "},"
+            '{path: ["event_id"], operator: ContainsAny, valueText: ['
+            + quoted + "]}"
+            "]}"
+        )
+        query = ("query { Get { " + COLLECTION
+                 + f"(limit: {min(len(ids) * 4, 1000)}, where: {where}) "
+                 "{ event_id entity_names } } }")
+        try:
+            data = self._graphql(query)
+        except WeaviateStoreError as exc:
+            logger.warning("批量取实体名失败（并集跳过）: %s", exc)
+            return []
+        rows = (data.get("Get") or {}).get(COLLECTION) or []
+        out: list[str] = []
+        seen: set[str] = set()
+        for r in rows:
+            for n in r.get("entity_names") or []:
+                name = str(n or "").strip()
+                if name and name not in seen:
+                    seen.add(name)
+                    out.append(name)
+        return out
+
     def event_ids_with_entities(
         self, namespace: str, names: Any, *, limit: int = 5000
     ) -> set[str]:

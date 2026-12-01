@@ -148,6 +148,45 @@ class Settings(BaseSettings):
     #: 「指标不掉」的前提下白拿 3.5 条材料。取 0.5 而不是 0.4：
     #: 偏离原值更少，且 0.5 以下已触底（0.4 与 0.5 结果一致）。
 
+    # ---------- 交集查询（spec 070）----------
+    #
+    # 「A 和 B 之间有 0.8 的关系」这件事**本身就是证据**，与「某个内容
+    # 与 query 像」是不同类型的信号。所以它是独立通道，进 RRF 平级投票。
+    #
+    # 用户口径的排序键是**边强度本身**（「权重按自身数据出」）。
+    INTERSECTION_ENABLED: bool = True
+    #: 低于此强度的关系不用
+    INTERSECTION_MIN_CONFIDENCE: float = 0.0
+    #: 最多返回几条
+    INTERSECTION_LIMIT: int = 50
+    #: 边强度乘这个权重当最终分。
+    #:
+    #: 边强度 0.98 是「关系很强」，不代表「这张卡最该回答当前问题」。
+    #: 直接拿 0.98 当最终分会压过内容相似度（通常 0.4-0.7）。
+    #: 乘 0.6 让它在「补充位」而不是「霸榜位」。
+    INTERSECTION_BASE_WEIGHT: float = 0.6
+
+    # ---------- 并集扩展（spec 070）----------
+    #
+    # 用户口径：边强度 0.8，目标内容相似度 0.8 → 最终 **0.64**（0.8 × 0.8）。
+    #
+    # **锚点是已命中的卡**，不是 query 实体 —— 这是 spec 069 C 失败后修正的
+    # 关键。从「已证明与 query 相关的内容」出发，相关性才能传导。
+    #
+    # **不进 RRF**：它是相关性传导，不是独立证据。与主结果按 event_id
+    # 取 max 合并，避免同一张卡被重复投票（那是 069 C 稀释排名的机制）。
+    UNION_EXPANSION_ENABLED: bool = True
+    #: 用前几张命中卡当锚点
+    UNION_EXPANSION_ANCHORS: int = 5
+    #: 低于此强度的边不扩
+    UNION_EXPANSION_MIN_CONFIDENCE: float = 0.6
+    #: 图上最多取几个目标实体
+    UNION_EXPANSION_LIMIT: int = 20
+    #: 实际去搜索的目标实体数（每个一次向量搜索）
+    UNION_EXPANSION_MAX: int = 3
+    #: 每个目标的向量搜索取几条
+    UNION_EXPANSION_HITS: int = 20
+
     # ---------- 语义边扩展（spec 069 C）----------
     #
     # 从 query 识别的实体出发，走 OWNS/MAINTAINS/DEPENDS_ON/COLLABORATES_WITH，
