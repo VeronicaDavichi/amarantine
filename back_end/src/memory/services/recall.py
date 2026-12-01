@@ -820,6 +820,17 @@ def recall(
         #
         # **这类 query 图优先** —— 用户明确要求。问「谁受伤了」时，
         # 内容相似度完全无效（答案卡里可能没有「受伤」二字）。
+        # spec 071：判断是不是「找原文」（用户明确在引述字面）。
+        # 这类要**降图** —— 内容通道强，图是噪声。
+        _orig_lookup, _orig_signal = False, ""
+        try:
+            from memory.core.query_kind import is_original_lookup
+
+            _orig_lookup, _orig_signal = is_original_lookup(
+                query, known_names=list(persons) + list(entities))
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("找原文意图识别失败（忽略）: %s", exc)
+
         _prov_intent = ""
         _prov_seeds: list[str] = []
         if bool(getattr(settings, "PROVENANCE_ENABLED", True)):
@@ -998,6 +1009,8 @@ def recall(
             "provenance_intent": _prov_intent or None,
             "provenance_hits": len(prov_ids),
             "provenance_seeds": list(_prov_seeds),
+            "original_lookup": _orig_lookup,
+            "original_signal": _orig_signal or None,
         }
 
         # spec 059：收集倒排原始分数，留给「rerank 不可用」时的精排用。
@@ -1147,6 +1160,7 @@ def recall(
             chans: dict[str, list[str]],
             raw_w: float,
             prov: str,
+            orig: bool,
         ) -> dict[str, float]:
             """按 query 类型给各通道算 RRF 权重（spec 071）。
 
@@ -1166,7 +1180,12 @@ def recall(
             if "raw_text" in chans and raw_w != 1.0:
                 w["raw_text"] = raw_w
 
-            if prov:
+            if orig:
+                # 找原文：图明确降权 —— 实测这类 query 图上独有候选 0% 准确
+                if "graph" in chans:
+                    w["graph"] = float(getattr(
+                        settings, "ORIGINAL_GRAPH_WEIGHT", 0.5))
+            elif prov:
                 # 溯源：图与主宾格通道主导，内容通道退居次位
                 w["graph"] = float(getattr(
                     settings, "PROVENANCE_GRAPH_WEIGHT", 2.5))
@@ -1186,7 +1205,7 @@ def recall(
 
         ranked = (
             rrf_fuse(channels, weights=_rrf_weights(
-                channels, _raw_w, _prov_intent))
+                channels, _raw_w, _prov_intent, _orig_lookup))
         )
         # 元数据索引：vector / bm25 / raw_text 都带回完整属性，图通道只给 id
         # 用 kept_* —— 被闸门丢掉的不该再提供元数据（否则图通道会把它救回来）

@@ -136,14 +136,18 @@ def test_rrf_weights_upweight_graph_on_provenance() -> None:
     assert "PROVENANCE_CHANNEL_WEIGHT" in src
 
 
-def test_graph_weight_lower_normally_higher_on_provenance() -> None:
-    """常规权重必须小于溯源权重 —— 这是用户要求的方向。"""
+def test_graph_weight_rises_from_original_to_provenance() -> None:
+    """三类权重的方向：找原文 < 常规 < 溯源。
+
+    用户后来改了指示：「除非要找原文，否则尽量查图」——
+    所以**常规也升权**（1.5），不再是降权（0.5）。
+    """
     from memory.config import Settings
 
     s = Settings()
-    assert s.NORMAL_GRAPH_WEIGHT < 1.0, "常规检索该降权"
-    assert s.PROVENANCE_GRAPH_WEIGHT > 1.0, "溯源检索该升权"
-    assert s.NORMAL_GRAPH_WEIGHT < s.PROVENANCE_GRAPH_WEIGHT
+    assert s.ORIGINAL_GRAPH_WEIGHT < 1.0, "找原文该降图"
+    assert s.NORMAL_GRAPH_WEIGHT > 1.0, "常规该升图（用户：尽量查图）"
+    assert s.PROVENANCE_GRAPH_WEIGHT > s.NORMAL_GRAPH_WEIGHT
 
 
 def test_provenance_channel_is_strongest_on_provenance() -> None:
