@@ -372,7 +372,8 @@ ON CREATE SET a.first_seen = $created_at
 CREATE (e)-[:ACTION {
     created_at: $created_at,
     primary: item.primary,
-    patient: item.patient
+    patient: item.patient,
+    subordination: item.subordination
 }]->(a)
 RETURN count(*)
 """
@@ -755,8 +756,22 @@ def write_event_node(
                         [e["name"] for e in entities if e["name"] in drop][:5],
                     )
                 entities = kept
+        # spec 071 补：动作也带从属值。
+        #
+        # 语义：这个动作在**这条事件**里的主宰程度。
+        # primary 是布尔（是不是主干），subordination 是它的连续版 ——
+        # 主干动作 0.8、嵌套动作 0.3。这样动作层终于有了强度维度
+        # （之前只有 patient/primary，连 confidence 都没有）。
         action_items = [
-            {"verb": a.verb, "primary": a.primary, "patient": a.patient}
+            {
+                "verb": a.verb,
+                "primary": a.primary,
+                "patient": a.patient,
+                "subject": getattr(a, "subject", None),
+                "subordination": (
+                    0.8 if a.primary else 0.3
+                ),
+            }
             for a in card.actions
         ]
 
@@ -776,6 +791,33 @@ def write_event_node(
                 session.run(
                     APPEND_ACTION_CYPHER, **params, actions=action_items
                 ).consume()
+
+            # spec 071 补：主格/宾格边（`Person -[INVOLVES {sub}]-> Event`
+            # 与反向）。**放在 ACTION 之后** —— 它依赖 actions 里的
+            # subject/patient，那些在 `action_items` 里已经整理好。
+            #
+            # 没有 subject/patient 的旧卡 → 这两组都是空 → 什么都不写，
+            # 行为与加这个特性之前完全一致。
+            if card.actions:
+                try:
+                    from memory.services.actant_edges import write_actant_edges
+
+                    n_sub, n_pat = write_actant_edges(
+                        session,
+                        namespace=card.namespace,
+                        event_id=card.event_id,
+                        actions=card.actions,
+                        created_at=params["created_at"],
+                        key_of=resolve_person_key,
+                    )
+                    if n_sub or n_pat:
+                        logger.debug(
+                            "主宾边 | %s 主格 %d 宾格 %d",
+                            card.event_id, n_sub, n_pat,
+                        )
+                except Exception as exc:  # noqa: BLE001 - 增强项
+                    logger.warning("主宾边失败（忽略）event=%s: %s",
+                                   card.event_id, exc)
 
             session.run(APPEND_TIME_CYPHER, **params).consume()
 

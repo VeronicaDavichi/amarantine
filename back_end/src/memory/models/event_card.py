@@ -49,7 +49,18 @@ class Action(BaseModel):
 
     #: 归一化后的动词（同义词已归并，如 推迟/延后 → 延期）
     verb: str = Field(min_length=1)
-    #: 宾语名（可以是 Person 或 Entity 的名字），可空
+    #: **主格**：谁做了这个动作（spec 071 补）。
+    #:
+    #: 用户定义「事人关系」：`A人主责做了B事` → `A -0.8-> B`。
+    #: 没有这个字段，`Person→Event` 的从属边无从建立 ——
+    #: 「主格/宾格」就只是纸面概念。
+    #:
+    #: 可选：旧数据/规则层抽不出主语时为 `None`，此时不建主格边
+    #: （行为与加字段前一致）。
+    subject: str | None = None
+    #: 宾语名（可以是 Person 或 Entity 的名字），可空。
+    #:
+    #: 语义上是**宾格**：这个动作作用在谁身上（`B -0.2-> A` 的那一端）。
     patient: str | None = None
     #: 是否为事件的主干动作
     primary: bool = True

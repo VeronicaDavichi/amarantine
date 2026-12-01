@@ -199,6 +199,7 @@ def _encode_actions(actions: Any) -> list[str]:
         try:
             item = {
                 "verb": str(getattr(a, "verb", "") or ""),
+                "subject": getattr(a, "subject", None),
                 "patient": getattr(a, "patient", None),
                 "primary": bool(getattr(a, "primary", False)),
             }
@@ -224,6 +225,7 @@ def decode_actions(raw: Any) -> list[dict[str, Any]]:
         if isinstance(got, dict) and got.get("verb"):
             out.append({
                 "verb": str(got["verb"]),
+                "subject": got.get("subject"),
                 "patient": got.get("patient"),
                 "primary": bool(got.get("primary", False)),
             })

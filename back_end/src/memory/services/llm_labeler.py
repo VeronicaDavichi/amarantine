@@ -56,8 +56,12 @@ _SYSTEM = """你是事件打标器。给定一句话，选出它属于哪些类�
 - 同时抽取文中出现的具体实体（项目名、公司、人名、地点等）
 - 同时抽取句中的**动作**：谁对谁做了什么
   - verb 用动词原形，不要带时态助词（`确定了` → `确定`）
-  - patient 是这个动作的对象，可以是人或物，没有就填 null
+  - **subject 是「谁做了这个动作」**（主格），可以是人或组织，
+    句子里没写明就填 null
+  - patient 是这个动作的对象（宾格），可以是人或物，没有就填 null
   - 一句话有多个动作时全部列出，最外层那个 primary=true，其余 false
+  - 例：`张三决定项目A延期到六月` →
+    `{"verb": "决定", "subject": "张三", "patient": "项目A", "primary": true}`
 - 同时判断这段话的**情绪唤醒度** `emotion_intensity`（0–1 的小数）
   - 这是「说话的人有多激动」，**不是「这件事有多重要」**
   - 0.0–0.2 平静陈述、0.3–0.5 有明显态度（抱怨/称赞/调侃）、
@@ -69,8 +73,10 @@ _SYSTEM = """你是事件打标器。给定一句话，选出它属于哪些类�
 输出格式：
 {"types": ["decision", "work"],
  "entities": [{"name": "项目A", "kind": "topic"}],
- "actions": [{"verb": "决定", "patient": "项目A", "primary": true},
-             {"verb": "延期", "patient": "项目A", "primary": false}],
+ "actions": [{"verb": "决定", "subject": "张三", "patient": "项目A",
+              "primary": true},
+             {"verb": "延期", "subject": null, "patient": "项目A",
+              "primary": false}],
  "emotion_intensity": 0.4}"""
 
 #: 一个事件最多保留几个动作（与规则层一致，防止长文本把图打散）
@@ -524,11 +530,17 @@ def make_llm_labeler(
                 patient_str = str(patient).strip() if patient else None
                 if patient_str in ("null", "None", ""):
                     patient_str = None
+                # spec 071 补：主格。模型可能回 "null"/"None" 字符串
+                subject = item.get("subject")
+                subject_str = str(subject).strip() if subject else None
+                if subject_str in ("null", "None", ""):
+                    subject_str = None
                 seen_verbs.add(verb)
                 try:
                     actions.append(
                         Action(
                             verb=verb,
+                            subject=subject_str,
                             patient=patient_str,
                             primary=bool(item.get("primary", not actions)),
                         )

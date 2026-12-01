@@ -48,7 +48,9 @@ def test_encode_basic() -> None:
     out = _encode_actions(acts)
     assert len(out) == 1
     got = json.loads(out[0])
-    assert got == {"verb": "发布", "patient": "公告", "primary": True}
+    # spec 071 补：加了 subject（主格）。构造 Action 时没给就是 None。
+    assert got == {"verb": "发布", "subject": None,
+                   "patient": "公告", "primary": True}
 
 
 def test_encode_empty() -> None:
