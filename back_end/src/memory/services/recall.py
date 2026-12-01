@@ -474,6 +474,14 @@ def recall(
         result.channel_ms = dict(channel_ms)
         return _with_trace(result, trace_store=trace_store, namespace=namespace, query=query)
 
+    # spec 071 修：`persons` / `entities` 必须在**所有** return 路径之前定义。
+    #
+    # 它们原本在「并行扇出」那段才赋值，但列表模式（spec 064）在更早处
+    # return → `_finish` → `_apply_intersection` 访问它们 → UnboundLocalError。
+    # 异常被 `except` 吞掉，只留一条 warning —— 差点没发现。
+    persons: list[str] = []
+    entities: list[str] = []
+
     try:
         # 1.9) 列表模式（spec 064）：把「最近有什么重要的事」当列表查询
         #
@@ -589,8 +597,10 @@ def recall(
         #    人跟实体要分开传：人和实体在图通道走不同的路
         #    （实体命中后会挖动作和相关人，人则直接收工，见 graph_search 文档）
         _query_ents = extract_entities(query)
-        persons = [e.name for e in _query_ents if e.kind == "person"]
-        entities = [e.name for e in _query_ents if e.kind != "person"]
+        # 用 `+=` 而不是 `=`：上面的初始化是兜底，这里是真实赋值。
+        # 写成 `=` 也行，但 `extend` 更明确表示「在已初始化基础上填」。
+        persons.extend(e.name for e in _query_ents if e.kind == "person")
+        entities.extend(e.name for e in _query_ents if e.kind != "person")
         graph_fn = graph_searcher or search_by_entities
 
         # `VECTOR_TIMEOUT_MS` 是 ADR 给向量通道定的超时（默认 800ms）。
