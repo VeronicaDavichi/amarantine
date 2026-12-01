@@ -18,8 +18,13 @@
   目标取 `Event-[:MENTIONS]->(Entity)`；同 (人, 谓词, 目标) ≥ 阈值才建边。
 - **陈述**：扫事件卡摘要，用规则句式抽 `X 负责 Y` 一类声明（`label=exact`）。
 
-边上的属性：`label`（exact/probable）、`evidence`（event_id 数组）、
-`evidence_count`、`source`、`first_seen`/`last_seen`。
+边上的属性：`label`（exact/probable）、`evidence`（event_id 数组，去重、
+最多留 50 条）、`evidence_count`（累计条数）、`source`、`first_seen`/
+`last_seen`、`prior_confidence`（创建时的初判，之后不变）、
+`confidence`（按饱和公式由 `prior_confidence` + `evidence_count` 算出）。
+
+`confidence` **不是** `item.confidence` 的副本（spec 069 B 修的就是这个）：
+重复写同一条边会累加证据、抬高 `confidence`，而不是每次打回常量 0.6。
 """
 
 from __future__ import annotations
@@ -32,6 +37,7 @@ from datetime import datetime, timezone
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "back_end" / "src"))
 
+from memory.services.graph_outbox import edge_accumulate_cypher  # noqa: E402
 from memory.services.relations import (  # noqa: E402
     DEFAULT_THRESHOLD,
     DEFAULT_WINDOW_DAYS,
@@ -81,24 +87,23 @@ def _end_match(var: str, side: str) -> str:
 
 
 def write_cypher(predicate: str) -> str:
-    """生成一条谓词的写边 Cypher（两端都按 kind+key 解析）。"""
-    return f"""
+    """生成一条谓词的写边 Cypher（两端都按 kind+key 解析）。
+
+    **累加逻辑不在这个文件里**：`MERGE` 命中已有边时怎么累加证据、
+    `confidence` 怎么按饱和公式重算，都写在
+    `memory.services.graph_outbox.edge_accumulate_cypher()`。
+    线上写入链路（事件卡）+ 这个补历史的一次性脚本共用同一份规则 ——
+    否则重跑一次脚本就会把线上算出来的饱和值打回常量 0.6（spec 069 B）。
+    """
+    return edge_accumulate_cypher(
+        predicate,
+        f"""
 UNWIND $items AS item
 {_end_match("h", "head")}
 WITH DISTINCT item, h
 {_end_match("t", "tail")}
-WITH DISTINCT item, h, t
-MERGE (h)-[r:{predicate}]->(t)
-ON CREATE SET r.first_seen = $now, r.evidence = [], r.source = item.source
-SET r.evidence = reduce(acc = coalesce(r.evidence, []), x IN item.evidence |
-        CASE WHEN x IN acc THEN acc ELSE acc + x END),
-    r.last_seen = $now
-SET r.evidence_count = size(r.evidence),
-    r.label = CASE WHEN r.label = 'exact' THEN 'exact' ELSE item.label END,
-    r.confidence = CASE WHEN r.label = 'exact' THEN 1.0 ELSE item.confidence END,
-    r.source = CASE WHEN r.source = 'statement' THEN 'statement' ELSE item.source END
-RETURN count(r) AS n
-"""
+WITH DISTINCT item, h, t""",
+    )
 
 
 #: 缺失的尾实体补一个 Entity 节点（`kind=topic`，`source` 可追溯）
@@ -202,78 +207,6 @@ def resolve_ends(session, namespace: str, names: set[str]):
         else:
             missing.append(name)
     return resolved, missing, to_anchor
-
-
-WRITE_CYPHER = {
-    "OWNS": """
-UNWIND $items AS item
-MATCH (h {namespace: $namespace, name: item.head})
-MATCH (t {namespace: $namespace, name: item.tail})
-MERGE (h)-[r:OWNS]->(t)
-ON CREATE SET r.first_seen = $now, r.evidence = [], r.source = item.source
-SET r.evidence = reduce(acc = coalesce(r.evidence, []), x IN item.evidence |
-        CASE WHEN x IN acc THEN acc ELSE acc + x END),
-    r.last_seen = $now
-// 计数必须**在 evidence 更新之后**单独 SET：同一条 SET 里 size(r.evidence)
-// 读到的是旧值（实测写成 0），会被算成「没有证据」。
-SET r.evidence_count = size(r.evidence),
-    r.label = CASE WHEN r.label = 'exact' THEN 'exact' ELSE item.label END,
-    r.confidence = CASE WHEN r.label = 'exact' THEN 1.0 ELSE item.confidence END,
-    r.source = CASE WHEN r.source = 'statement' THEN 'statement' ELSE item.source END
-RETURN count(r) AS n
-""",
-    "MAINTAINS": """
-UNWIND $items AS item
-MATCH (h {namespace: $namespace, name: item.head})
-MATCH (t {namespace: $namespace, name: item.tail})
-MERGE (h)-[r:MAINTAINS]->(t)
-ON CREATE SET r.first_seen = $now, r.evidence = [], r.source = item.source
-SET r.evidence = reduce(acc = coalesce(r.evidence, []), x IN item.evidence |
-        CASE WHEN x IN acc THEN acc ELSE acc + x END),
-    r.last_seen = $now
-// 计数必须**在 evidence 更新之后**单独 SET：同一条 SET 里 size(r.evidence)
-// 读到的是旧值（实测写成 0），会被算成「没有证据」。
-SET r.evidence_count = size(r.evidence),
-    r.label = CASE WHEN r.label = 'exact' THEN 'exact' ELSE item.label END,
-    r.confidence = CASE WHEN r.label = 'exact' THEN 1.0 ELSE item.confidence END,
-    r.source = CASE WHEN r.source = 'statement' THEN 'statement' ELSE item.source END
-RETURN count(r) AS n
-""",
-    "COLLABORATES_WITH": """
-UNWIND $items AS item
-MATCH (h:Person {namespace: $namespace, name: item.head})
-MATCH (t:Person {namespace: $namespace, name: item.tail})
-MERGE (h)-[r:COLLABORATES_WITH]->(t)
-ON CREATE SET r.first_seen = $now, r.evidence = [], r.source = item.source
-SET r.evidence = reduce(acc = coalesce(r.evidence, []), x IN item.evidence |
-        CASE WHEN x IN acc THEN acc ELSE acc + x END),
-    r.last_seen = $now
-// 计数必须**在 evidence 更新之后**单独 SET：同一条 SET 里 size(r.evidence)
-// 读到的是旧值（实测写成 0），会被算成「没有证据」。
-SET r.evidence_count = size(r.evidence),
-    r.label = CASE WHEN r.label = 'exact' THEN 'exact' ELSE item.label END,
-    r.confidence = CASE WHEN r.label = 'exact' THEN 1.0 ELSE item.confidence END,
-    r.source = CASE WHEN r.source = 'statement' THEN 'statement' ELSE item.source END
-RETURN count(r) AS n
-""",
-    "DEPENDS_ON": """
-UNWIND $items AS item
-MATCH (h {namespace: $namespace, name: item.head})
-MATCH (t {namespace: $namespace, name: item.tail})
-MERGE (h)-[r:DEPENDS_ON]->(t)
-ON CREATE SET r.first_seen = $now, r.evidence = [], r.source = item.source
-SET r.evidence = reduce(acc = coalesce(r.evidence, []), x IN item.evidence |
-        CASE WHEN x IN acc THEN acc ELSE acc + x END),
-    r.last_seen = $now
-// 计数必须**在 evidence 更新之后**单独 SET：同一条 SET 里 size(r.evidence)
-// 读到的是旧值（实测写成 0），会被算成「没有证据」。
-SET r.evidence_count = size(r.evidence),
-    r.label = CASE WHEN r.label = 'exact' THEN 'exact' ELSE item.label END,
-    r.confidence = CASE WHEN r.label = 'exact' THEN 1.0 ELSE item.confidence END,
-    r.source = CASE WHEN r.source = 'statement' THEN 'statement' ELSE item.source END
-RETURN count(r) AS n
-""",
-}
 
 
 def main() -> int:
@@ -416,7 +349,8 @@ def main() -> int:
                 if not payload:
                     continue
                 res = session.run(write_cypher(predicate), namespace=args.namespace,
-                                  items=payload, now=now).single()
+                                  items=payload, created_at=now,
+                                  tau=float(settings.EDGE_EVIDENCE_TAU)).single()
                 n = int(res["n"]) if res else 0
                 written += n
                 print(f"  写入 {predicate}: {n} / {len(payload)}")

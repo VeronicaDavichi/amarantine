@@ -40,6 +40,25 @@ ADR D2 的红线是「**图可丢弃重建**」：
 同一条记忆被反复提起，恰恰是最有价值的信号 —— 覆盖掉历史等于把信号删了。
 所以同一对节点之间可以有多条边，各自带 `created_at`，时间线完整保留。
 
+**例外：语义边（`ALIAS_OF` / `OWNS` / `MAINTAINS` / `DEPENDS_ON` /
+`COLLABORATES_WITH`）用 `MERGE`，但必须累加证据**（spec 069 B）。
+
+一条 `(张三)-[:OWNS]->(图片)` 说两遍**不是两件事，是同一件事的两个证据**。
+所以这类边一对端点只保留一条，`MERGE` 命中时：
+
+| 属性 | 规则 |
+|---|---|
+| `evidence` | 追加本次的 `event_id`，去重，最多留 `EDGE_EVIDENCE_MAX` 条（丢最旧） |
+| `evidence_count` | 累计证据条数，**不封顶** |
+| `first_seen` | 只在创建时写 |
+| `last_seen` | 每次命中都更新 |
+| `prior_confidence` | **只在创建时**写 = 当时的 `confidence`，之后不变 |
+| `confidence` | 由 `prior_confidence` + `evidence_count` 按饱和公式重算 |
+
+`prior_confidence` 必须单独存：拿上一次算出来的 `confidence` 当 prior 重算，
+就是自我强化（同一个 `n` 会越算越高、重放不幂等）。
+公式与取舍见 `memory/core/edge_confidence.py`。
+
 节点本身用 `MERGE` 是安全的：它们的键（event_id / name / date）就是身份，
 合并同身份的两个节点正是我们要的。
 
@@ -59,6 +78,7 @@ import logging
 from dataclasses import dataclass, field
 
 from memory.config import Settings
+from memory.core.edge_confidence import DEFAULT_TAU
 from memory.core.entity_key import key_for
 from memory.services.person_key import resolve_person_key
 from memory.models.event_card import ALIAS_CONFIDENCE, AliasClaim, EventCard
@@ -68,6 +88,114 @@ logger = logging.getLogger("memory.graph")
 
 #: 一次写入最多连出多少条 event-event 边（防边数爆炸）
 MAX_RELATED_LINKS = 20
+
+#: 一条语义边最多保留多少条证据（超出丢最旧的）。
+#:
+#: 封顶的是**列表长度**，不是可信度：`evidence_count` 继续累加，
+#: `confidence` 继续按公式上升。留 50 条是为了让「这条边凭什么是真的」
+#: 永远可追溯，又不让边上挂一个无限长的数组。
+EDGE_EVIDENCE_MAX = 50
+
+#: 调用方没给 `confidence` 时的兜底初判。
+#:
+#: 只在 `item.confidence` 缺失时生效（老调用方 / 手工补边）。
+#: 有初判就用初判 —— 那是 LLM 的判定，不该被一个常量盖掉。
+DEFAULT_EDGE_PRIOR = 0.6
+
+
+def _edge_tau(settings: Settings) -> float:
+    """从配置读饱和公式的时间常数 τ。
+
+    用 `getattr` 而不是直接取属性：单测里的假 settings（`class _Settings:`
+    只写了 NEO4J_*）没有这个字段，直接取会 AttributeError，
+    而 τ 缺失的正确行为是「用默认值」而不是「整条图写入失败」。
+    """
+    return float(getattr(settings, "EDGE_EVIDENCE_TAU", DEFAULT_TAU))
+
+
+def edge_accumulate_cypher(
+    predicate: str,
+    prologue: str,
+    *,
+    on_create_extra: tuple[str, ...] = (),
+) -> str:
+    r"""拼出「`MERGE` 一条语义边 + 累加证据 + 饱和 confidence」的 Cypher。
+
+    **为什么用字符串拼而不是参数化**：Cypher 不允许
+    `MERGE (a)-[r:$type]->(b)` —— 关系类型只能是字面量。
+    所以每个谓词一条语句，但**累加逻辑只写这一份**，
+    调用方只提供把 `h` / `t` 解析出来的前导子句。
+
+    Args:
+        predicate: 关系类型（`ALIAS_OF` / `OWNS` / `MAINTAINS` /
+            `DEPENDS_ON` / `COLLABORATES_WITH`）。
+        prologue: 前导子句，**最后一行必须**把起点、终点、当前项绑定成
+            `WITH ... AS h, ... AS t, item`。这样不同寻址方式
+            （按节点 `MERGE` / 按 `(kind, key)` `MATCH`）都能复用同一段累加。
+        on_create_extra: 只写一次的额外属性，如 `ALIAS_OF` 的
+            `r.source_event_id = $event_id`。
+
+    Returns:
+        一条完整 Cypher，参数：`$created_at`（本次观测时刻）、
+        `$tau`（饱和时间常数）。每行 `item` 需带
+        `evidence`（event_id 列表）、`confidence`、`label`、`source`。
+
+    累加的语义（顺序不能换）：
+
+    1. `reduce` 把本次的证据并进已有列表 —— **已存在的不再加**，
+       所以重复写同一个 event 是幂等的；
+    2. `size(merged) - size(before)` 得到这次**真正新增**的条数，
+       `evidence_count` 按它累加（而不是按"写了几次"）；
+    3. `evidence` 截到最近 `EDGE_EVIDENCE_MAX` 条；
+    4. `confidence` 用 `prior_confidence` 重算 —— 不是拿上次的结果重算。
+
+    `ON CREATE SET` 与后续 `SET` 分开写，是因为同一子句里读到的
+    `r.xxx` 都是**旧值**（`build_relations` 里踩过：同一子句里
+    `size(r.evidence)` 读到的是旧列表，`evidence_count` 全写成 0）。
+    """
+    if not predicate.isupper() or not predicate.replace("_", "").isalpha():
+        raise ValueError(f"谓词必须是 A-Z 标识符: {predicate!r}")
+
+    create_items = [
+        "r.first_seen = $created_at",
+        f"r.prior_confidence = coalesce(item.confidence, {DEFAULT_EDGE_PRIOR})",
+        "r.source = coalesce(item.source, 'llm')",
+        "r.label = coalesce(item.label, 'probable')",
+        *on_create_extra,
+    ]
+    on_create = ",\n              ".join(create_items)
+    return f"""{prologue}
+MERGE (h)-[r:{predicate}]->(t)
+ON CREATE SET {on_create}
+// 证据去重：同一个 event 说两遍是同一份证据
+WITH r, item, coalesce(r.evidence, []) AS before,
+     reduce(acc = coalesce(r.evidence, []), x IN coalesce(item.evidence, []) |
+            CASE WHEN x IN acc THEN acc ELSE acc + x END) AS merged
+WITH r, item, merged, size(merged) - size(before) AS fresh
+SET r.evidence = merged[-{EDGE_EVIDENCE_MAX}..],
+    r.last_seen = $created_at
+// 计数按"真正新增了几条"累加；`size()` 必须放在**一个新的 SET 子句**里
+SET r.evidence_count = coalesce(r.evidence_count, 0) + fresh,
+    r.prior_confidence = CASE
+        WHEN r.label = 'exact' OR coalesce(item.label, '') = 'exact' THEN 1.0
+        ELSE coalesce(r.prior_confidence, coalesce(item.confidence, {DEFAULT_EDGE_PRIOR}))
+    END,
+    r.label = CASE WHEN r.label = 'exact' THEN 'exact'
+                   ELSE coalesce(item.label, 'probable') END,
+    r.source = CASE WHEN r.source = 'statement' THEN 'statement'
+                    ELSE coalesce(item.source, 'llm') END
+// 饱和公式：confidence = 1 - (1-prior) * exp(-(n-1)/tau)，n 见 edge_confidence.py
+WITH r, r.prior_confidence AS prior,
+     toFloat(CASE WHEN coalesce(r.evidence_count, 0) < 1 THEN 1
+                  ELSE r.evidence_count END) AS obs
+WITH r, prior, obs, 1.0 - (1.0 - prior) * exp(-(obs - 1.0) / $tau) AS raw
+SET r.confidence = CASE
+        WHEN obs <= 1.0 THEN prior
+        WHEN prior >= 1.0 THEN 1.0
+        WHEN raw >= 1.0 THEN 0.999999999999
+        ELSE raw END
+RETURN count(r) AS n
+"""
 
 #: Event 节点：`MERGE` 安全，event_id 是内容哈希，同一条内容不会有两份
 MERGE_EVENT_CYPHER = """
@@ -130,25 +258,17 @@ RETURN count(*)
 #: 是什么**。所以宿主按 label-free 合并，新建时默认 `:Entity`；
 #: 如果实体抽取随后判定它是人，`APPEND_PERSON_CYPHER` 会补上 `:Person`
 #: 标签而**不会**另建节点（因为 MERGE 也不带 label 了）。
-APPEND_ALIAS_CYPHER = """
+_ALIAS_PROLOGUE = """
 MATCH (e:Event {namespace: $namespace, event_id: $event_id})
 UNWIND $aliases AS item
 MERGE (a:Alias {namespace: $namespace, name: item.alias})
 ON CREATE SET a.first_seen = $created_at
 MERGE (p {namespace: $namespace, key: item.key})
 ON CREATE SET p.name = item.canonical, p.first_seen = $created_at, p:Entity
-MERGE (p)-[r:ALIAS_OF]->(a)
-ON CREATE SET r.created_at = $created_at,
-              r.confidence = item.confidence,
-              r.label = item.label,
-              r.source = item.source,
-              r.source_event_id = $event_id
-ON MATCH SET r.label = item.label,
-             r.confidence = item.confidence,
-             r.source = item.source
-RETURN count(*)
-"""
+WITH p AS h, a AS t, item"""
 
+#: 别名边：`MERGE` 一对 (canonical, alias) 只留一条 + 累加证据（spec 069 B）。
+#:
 #: 原来的关系写的是 `CREATE`，同一条声明重放就会多出一条平行边。
 #: 正常写入链路靠 `event_id` 的幂等短路掩盖了这个 bug —— 同一句话不会
 #: 走到第二次建边。但「人工裁决 accepted → 补建边」这条路径会重复调用
@@ -156,9 +276,17 @@ RETURN count(*)
 #: 召回时同一条别名被算两遍。
 #:
 #: 所以关系改成 `MERGE`：**一对 (canonical, alias) 只保留一条边**。
-#: `ON CREATE` 记首次的时间与来源事件，`ON MATCH` 只更新可变的判定属性
-#: （`label` / `confidence` / `source`）—— 人工裁决把 `uncertain` 改成
-#: `exact` 能覆盖上去，但 `created_at` / `source_event_id` 保留最早的。
+#: `ON CREATE` 记首次的时间与来源事件，`ON MATCH` 更新可变的判定属性
+#: （`label` / `source`）—— 人工裁决把 `uncertain` 改成 `exact` 能覆盖上去，
+#: 但 `created_at` / `source_event_id` 保留最早的。
+#:
+#: `confidence` 不再被 `ON MATCH` 覆盖成常量（那正是「`ALIAS_OF` 全是 1.0」
+#: 的来源），而是由 `prior_confidence` + 累计证据按饱和公式重算。
+APPEND_ALIAS_CYPHER = edge_accumulate_cypher(
+    "ALIAS_OF",
+    _ALIAS_PROLOGUE,
+    on_create_extra=("r.created_at = $created_at", "r.source_event_id = $event_id"),
+)
 
 #: 召回时从别名反查主人。一个别名可能有多个主人（一词多义）。
 #:
@@ -340,6 +468,23 @@ def _alias_item(claim: AliasClaim) -> dict[str, str]:
     }
 
 
+def _with_evidence(
+    items: list[dict[str, str]], event_id: str
+) -> list[dict[str, str]]:
+    """给每条待写的别名边挂上「本次是哪张卡说的」。
+
+    累加逻辑（`edge_accumulate_cypher`）从 `item.evidence` 读证据，
+    所以每条 item 都得带一个 event_id 列表 —— 单条也必须是列表，
+    Cypher 侧要 `reduce` + `size`，标量会让整个语句报类型错。
+
+    **没有 event_id 时给空列表**：`ON CREATE` 的边依然建得出来
+    （证据 0 条，`confidence` 就是 `prior`），不会因为缺 provenance
+    把边整条丢掉。
+    """
+    evidence = [event_id] if event_id else []
+    return [{**item, "evidence": evidence} for item in items]
+
+
 def _partition_alias_claims(
     claims: list[AliasClaim],
 ) -> tuple[list[dict[str, str]], list[AliasSkip]]:
@@ -454,6 +599,8 @@ def write_event_node(
             "time_key": day.isoformat(),
             "time_year": day.year,
             "time_month": f"{day.year:04d}-{day.month:02d}",
+            # 语义边饱和公式的时间常数（spec 069 B）
+            "tau": _edge_tau(settings),
         }
         persons, entities = _split_entities(card)
         # spec 044 T4：写图侧也要过滤 —— 重放用的是**卡上已存的 entities**，
@@ -516,7 +663,9 @@ def write_event_node(
             )
             if alias_items:
                 session.run(
-                    APPEND_ALIAS_CYPHER, **params, aliases=alias_items
+                    APPEND_ALIAS_CYPHER,
+                    **params,
+                    aliases=_with_evidence(alias_items, card.event_id),
                 ).consume()
 
             if context:
@@ -650,7 +799,8 @@ def append_alias_edges(
                 namespace=namespace,
                 event_id=event_id,
                 created_at=created_at,
-                aliases=items,
+                aliases=_with_evidence(items, event_id),
+                tau=_edge_tau(settings),
             )
         return AliasWriteResult(written=len(items), skipped=skipped)
     except Exception as exc:  # noqa: BLE001 - 图失败只告警

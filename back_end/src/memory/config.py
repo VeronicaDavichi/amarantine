@@ -385,6 +385,15 @@ class Settings(BaseSettings):
     NEO4J_USER: str = "neo4j"
     NEO4J_PASSWORD: str = "password"
 
+    #: 语义边证据饱和公式的时间常数 τ（spec 069 B）：
+    #:
+    #:     confidence = 1 - (1 - prior) * exp(-(n - 1) / τ)
+    #:
+    #: `n` 是累计证据条数（含创建那次），`prior` 是创建时的初判。
+    #: `τ` 越小越快饱和：`n = τ + 1` 时补足 `1 - 1/e ≈ 63%` 的剩余差距。
+    #: 默认 2 → `n=3` 补 63%、`n=5` 补 86%。见 `core/edge_confidence.py`。
+    EDGE_EVIDENCE_TAU: float = 2.0
+
     # ---------- 运维 ----------
     GUIDE_CHECK_CRON: str = "0 9 * * 1"
     ADMIN_TOKEN: str | None = None

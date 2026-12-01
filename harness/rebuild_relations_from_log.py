@@ -93,7 +93,8 @@ try:
         total = 0
         for pred, items in by_pred.items():
             res = session.run(br.write_cypher(pred), namespace=NS, items=items,
-                              now="2026-11-19T00:00:00+00:00").single()
+                              created_at="2026-11-19T00:00:00+00:00",
+                              tau=float(settings.EDGE_EVIDENCE_TAU)).single()
             c = int(res["n"]) if res else 0
             total += c
             print(f"  写入 {pred}: {c} / {len(items)}")
