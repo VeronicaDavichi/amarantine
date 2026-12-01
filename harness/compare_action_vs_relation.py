@@ -16,7 +16,7 @@ sys.path.insert(0, "/mnt/e/PycharmProjects/amarantine/back_end/src")
 sys.stdout.reconfigure(encoding="utf-8")
 
 f = sorted(glob.glob("/mnt/e/PycharmProjects/amarantine/backups/"
-                     "graph-qq-505456846-v2-*.json"))[-1]
+                     "graph-qq-10000000001-v2-*.json"))[-1]
 d = json.load(open(f, encoding="utf-8"))
 
 print("=== 1) Action 节点上有什么属性 ===")

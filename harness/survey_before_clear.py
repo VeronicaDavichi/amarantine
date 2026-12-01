@@ -61,7 +61,7 @@ def gql(q):
     return json.loads(urllib.request.urlopen(req, timeout=300).read())
 
 
-for ns in ("qq-505456846", "qq-505456846-v2", "njzq-dingtalk",
+for ns in ("qq-10000000001", "qq-10000000001-v2", "njzq-dingtalk",
            "qq-2751722562", "work"):
     d4 = gql('{ Aggregate { MemoryEvent(where: {path:["namespace"], operator: '
              'Equal, valueText: "' + ns + '"}) { meta { count } } } }')
