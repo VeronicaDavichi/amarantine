@@ -955,10 +955,33 @@ def run_ingest(
     except Exception as exc:  # noqa: BLE001 - 旁路信号，失败按 0
         logger.debug("批量判情绪失败（按 0）: %s", exc)
 
+    # spec 069 A：从原文前缀解析说话人。
+    #
+    # **为什么在写卡前一次性算好**：每张卡要挂哪些原文由 `quotes_for_event`
+    # 决定（spec 055），所以要知道「quote_id → speaker」才能给卡注入正确的
+    # 那几个人。放在循环里逐条查是 N 次 SQLite 读。
+    #
+    # 失败不阻断：解析不到说话人就退回老行为（只有 jieba 抽的实体）。
+    speaker_of: dict[str, str] = {}
+    try:
+        from memory.core.speaker import parse_speaker
+
+        texts = raw_store.text_map(namespace, quote_ids)
+        for qid in quote_ids:
+            name = parse_speaker(texts.get(qid, ""))
+            if name:
+                speaker_of[qid] = name
+    except Exception as exc:  # noqa: BLE001 - 增强项，失败退回老行为
+        logger.debug("解析说话人失败（忽略）: %s", exc)
+
     created_ids: list[str] = []
     for idx, event in enumerate(events):
         try:
             msg_time = _event_time(event, usable, fallback_dates[idx])
+            # spec 069 A：这张卡挂的原文涉及哪些说话人 → 直接注入 person 实体
+            _quotes = quotes_for_event(event, quote_ids, len(usable))
+            _speakers = list(dict.fromkeys(
+                speaker_of[q] for q in _quotes if q in speaker_of))
             result = remember_event(
                 namespace=namespace,
                 summary=event.summary,
@@ -969,12 +992,13 @@ def run_ingest(
                 settings=settings,
                 # 只挂这张卡自己的原文（spec 055）。整批挂会让每卡 30 条、
                 # 话题混在一起，摘要/向量/BM25 三条路全被稀释。
-                raw_quote_ids=quotes_for_event(event, quote_ids, len(usable)),
+                raw_quote_ids=_quotes,
                 # spec 066：情绪强度进 importance 的加成项
                 # （importance = 0.5 + EMOTION_BOOST × emotion）。
                 # 注意这是**观察**（这段话有多激动），不是「这件事多重要」——
                 # ADR 怀疑的是后者。
                 emotion_intensity=emotions[idx] if idx < len(emotions) else 0.0,
+                speakers=_speakers,
             )
             outcome.events_created += 1
             if getattr(result, "event_id", None):

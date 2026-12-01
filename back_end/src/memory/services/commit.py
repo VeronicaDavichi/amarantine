@@ -102,13 +102,11 @@ class CommitOutcome:
 # ---------------------------------------------------------------- 原文
 
 
-def parse_speaker(text: str) -> str:
-    """从前缀里取说话人；取不到返回空串。
+# spec 069 A：前缀解析提到 `core/speaker.py`，ingest 也用同一份。
+# 这里保留同名导入，避免改动本模块内的所有调用点。
+from memory.core.speaker import parse_speaker  # noqa: E402
 
-    `"鱼鱼子：今天好累"` → `"鱼鱼子"`；`"今天好累"` → `""`。
-    """
-    m = _SPEAKER_PREFIX.match(text or "")
-    return m.group(1).strip() if m else ""
+
 
 
 def resolve_turn(turn: Mapping[str, Any]) -> tuple[str, str]:
@@ -361,6 +359,8 @@ def run_commit(
     # 1) 原文先落库。**顺序写、不并发**：sqlite 的写锁没必要自己抢。
     quote_ids: list[str] = []
     speakers: list[str] = []
+    #: `quote_id → 说话人`（spec 069 A）。建卡时按卡的原文找对应的人。
+    speaker_of: dict[str, str] = {}
     for turn in context:
         speaker, text = resolve_turn(turn)
         qid = quote_id_for(
@@ -382,6 +382,8 @@ def run_commit(
         )
         quote_ids.append(qid)
         speakers.append(speaker)
+        if speaker:
+            speaker_of[qid] = speaker
 
     # 1.5) trigger 也落库（spec 068 复核后新增）
     #
@@ -407,6 +409,9 @@ def run_commit(
             ts=trigger.get("ts"),
             session_id=session_id,
         )
+        # trigger 的说话人也进映射 —— 它常是这张卡最关键的当事人
+        if _t_speaker and _t_qid not in speaker_of:
+            speaker_of[_t_qid] = _t_speaker
 
     # 2) 实体先灌词典 —— `remember_event` 内部的 jieba 抽取必须已经认识它们。
     #
@@ -439,10 +444,15 @@ def run_commit(
             # 会由下面的 AttentionStore.set 覆盖（decided_by="llm"）。
             top = max((float(v) for v in attention.values()), default=None)
 
+            # spec 069 A：这张卡挂的原文涉及哪些说话人 → 注入 person 实体。
+            # `speaker_of` 在写原文那段已经建好（quote_id → 说话人）。
+            _speakers = list(dict.fromkeys(
+                speaker_of[q] for q in quotes if q in speaker_of))
             result = remember_event(
                 namespace=namespace,
                 summary=summary,
                 raw_quote_ids=quotes,
+                speakers=_speakers,
                 anchor=anchor,
                 attention=top,
                 emotion_intensity=float(ev.get("emotion_intensity") or 0.0),

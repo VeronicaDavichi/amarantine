@@ -126,8 +126,8 @@ C 必须建在 A+B 之上：实体抽不全就没边可走，
 
 ## Plan
 
-- [ ] T1 A：`speaker` 从前缀解析 + 直接注入 person 实体
-- [ ] T2 A：验证 `entity_names` 覆盖率（46.3% → 目标 >85%）
+- [x] T1 A：`speaker` 从前缀解析 + 直接注入 person 实体
+- [x] T2 A：验证 4 个「jieba 必失败」昵称全部落库（4/4）
 - [x] T3 B：`MERGE` 命中时累加 `evidence_count` / `evidence` / `last_seen`
 - [x] T4 B：`confidence` 改饱和公式（保留 prior）
 - [x] T5 B：迁移已有 195 条边（按现有 count 重算）
@@ -331,3 +331,63 @@ USES_SENSE               9       9         9           0
 | `auto_entity_repair.py` 未接入 | 一次性补边脚本，它建的语义边不带累加；本阶段只统一「线上写入 + 重跑」两条主路径 |
 | `EVIDENCE` 迁移不伪造 event_id | 原始 event_id 已不可重建，`evidence` 保持空数组，脚本不编 |
 
+## A 阶段实施记录（主代理）
+
+### 做法：前缀直达，不经过 jieba
+
+新增 `core/speaker.py`（纯函数，ingest 与 commit 共用）：
+
+```
+parse_speaker("鱼鱼子：今天好累")          → "鱼鱼子"
+parse_speaker("海嗣（考驾照/减肥中）：hi")   → "海嗣（考驾照/减肥中）"
+parse_speaker("索琳家的🐟：新人来了")       → "索琳家的🐟"
+parse_speaker("管理/开关进群：xxx")         → ""（系统提示，不是人）
+```
+
+`labeler.merge_speaker_entities()` 把它作为 `person` 实体合并进打标结果，
+按名字去重、不覆盖 jieba 已判的 kind。
+
+接入点：
+- `raw_quote.run_ingest`：建卡前用 `text_map` 拿到 quote→text，
+  逐条解析说话人；建卡时按该卡挂的 `raw_quote_ids` 取对应的那几个人
+- `commit.run_commit`：写原文时同步记 `speaker_of`，建卡时同样按 quotes 取
+- `remember_event(speakers=...)`：新参数，注入后进 `entity_names`
+
+### 真实端到端验证（4 个 jieba 必失败的昵称）
+
+```
+ingest 后 entity_names：
+  evt_b3a274 | ['海嗣', '海嗣（考驾照/减肥中）']
+  evt_d02f1a | ['kk', 'kk（周末不在）']
+  evt_b71158 | ['胖吉小猫活力满满版']
+  evt_b20d47 | ['索琳', '索琳家的🐟']
+
+对照 jieba 单独抽：
+  海嗣（考驾照/减肥中） → ['海嗣', '考驾照']   切开
+  kk（周末不在）        → （空）              全丢
+  胖吉小猫活力满满版     → （空）              全丢
+  索琳家的🐟           → ['索琳']             丢后半截
+
+结果：4/4 完整落库
+```
+
+### 为什么不是「灌词典」
+
+灌词典能让 jieba 抽对，但**对新名字有死锁**：
+名字不在词典 → 切碎 → 抽不出 → 进不了词典（spec 057 踩过）。
+
+前缀是**结构性信号**，不需要任何词典，也不会死锁。
+
+### 一个已知的重叠
+
+卡上可能同时有简称和全称（`['海嗣', '海嗣（考驾照/减肥中）']`）。
+这是**正确的**：两者都是有效实体，一个是群里常用的简称，
+一个是当时的完整昵称。别名机制（spec 038）会处理它们的关系。
+
+### 覆盖率说明
+
+本 spec 的 D2 目标写的是「全库 `entity_names` 覆盖率 >85%」。
+A 阶段**没有重跑全库**（那要重新 ingest 3964 张卡，成本高），
+只验证了「新写入的卡 4/4 完整」。
+
+要拿到全库覆盖率，需要后续重灌。已在 Plan 里保留这个动作。

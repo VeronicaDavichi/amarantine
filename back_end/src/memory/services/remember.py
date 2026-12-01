@@ -172,6 +172,15 @@ def remember_event(
     conclusion: str | None = None,
     #: 这条卡留下哪些未解决项（同上）。
     unresolved: list[str] | None = None,
+    #: 这张卡涉及的说话人（spec 069 A）。
+    #:
+    #: 会被**直接注入**为 `person` 实体，不走 jieba —— 前缀是结构性信号，
+    #: 而 jieba 对「带括号后缀的昵称」几乎全失效（实测前 40 个热门说话人丢 8 个）。
+    #:
+    #: **注意**：`entity_names` 参与 `event_id`（没有 anchor 时）。
+    #: ingest / commit 路径都有 anchor，所以安全；纯 `memory_remember`
+    #: 传了会算出不同的 id —— 但那是新卡，没有历史对照。
+    speakers: list[str] | None = None,
     #: 对 summary 里那些实体的关注度 0–1（spec 053 补充）。
     #:
     #: **只写关注度表，不改这条卡的摘要** —— 拿到的是已切好的 summary，
@@ -277,6 +286,11 @@ def remember_event(
     #    而幂等是「重复上报不产生第二份」的唯一保障。
     #    所以这里**不**把 llm_labeler 传给 label_event（那会覆盖 types）。
     labels = label_by_rules(summary, vocab=settings.TYPES_VOCAB or None)
+    # spec 069 A：说话人直接注入 person 实体（不走 jieba）
+    if speakers:
+        from memory.services.labeler import merge_speaker_entities
+
+        labels = merge_speaker_entities(labels, speakers)
     if llm_labeler is not None and settings.LABEL_DUAL_RUN:
         _run_dual_check(
             namespace=namespace,
