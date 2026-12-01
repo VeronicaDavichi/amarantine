@@ -682,6 +682,29 @@ def recall(
         # 写成 `=` 也行，但 `extend` 更明确表示「在已初始化基础上填」。
         persons.extend(e.name for e in _query_ents if e.kind == "person")
         entities.extend(e.name for e in _query_ents if e.kind != "person")
+
+        # spec 074：**锚点也从图来**。
+        #
+        # 实测 `extract_entities('便携式在忙什么')` 返回 `[]` —— 名字带 emoji，
+        # jieba 对不稳。而图里 `便携式🦆🍗` 有 47 件事。
+        #
+        # 放在**这里**（而不是只放在跑通道时）：后面有「没实体就返回空」的
+        # 早退逻辑，晚补就来不及了。
+        try:
+            from memory.core.provenance import (
+                detect_provenance as _det,
+                resolve_names_from_graph as _resolve,
+            )
+
+            _early = _det(query, known_names=list(persons) + list(entities))
+            if _early is not None:
+                for _n in _resolve(query, namespace, settings=settings,
+                                   limit=3):
+                    _n_str = str(_n)
+                    if _n_str not in persons and _n_str not in entities:
+                        persons.append(_n_str)
+        except Exception as exc:  # noqa: BLE001 - 增强项
+            logger.debug("图解析锚点失败（忽略）: %s", exc)
         graph_fn = graph_searcher or search_by_entities
 
         # `VECTOR_TIMEOUT_MS` 是 ADR 给向量通道定的超时（默认 800ms）。
@@ -722,6 +745,28 @@ def recall(
             from memory.core.provenance import find_provenance
 
             _names = list(persons) + list(entities)
+
+            # spec 074：**锚点也从图来**。
+            #
+            # 实测 `extract_entities('便携式在忙什么')` 返回 `[]` ——
+            # 名字带 emoji，jieba 对不稳。而图里 `便携式🦆🍗` 有 47 件事。
+            #
+            # 「这类问题只查图」（用户）→ 锚点也从图取：
+            # 图里有的名字、在 query 里出现了，就是锚点。
+            if _prov_intent in _GRAPH_ONLY:
+                try:
+                    from memory.core.provenance import (
+                        resolve_names_from_graph,
+                    )
+
+                    _g = resolve_names_from_graph(
+                        query, namespace, settings=settings, limit=3)
+                    for _n in _g:
+                        if _n not in _names:
+                            _names.append(_n)
+                except Exception as exc:  # noqa: BLE001 - 增强项
+                    logger.debug("图解析锚点失败（忽略）: %s", exc)
+
             # 诊断：把种子写进 trace（排查「为什么不命中」时最需要这个）
             nonlocal _prov_seeds
             _prov_seeds = list(_names)
@@ -939,23 +984,47 @@ def recall(
             except Exception as exc:  # noqa: BLE001 - 增强项
                 logger.debug("层级意图识别失败（忽略）: %s", exc)
 
+        # spec 074：**只查图**的意图（用户：「理论上应该只查图」）。
+        #
+        # `activity`（某人最近在忙什么）的答案是「这个人参与的事件，
+        # 按时间倒序」—— 纯结构。内容通道实测只会带入噪声：
+        # 「便携式最近在忙什么东西」的 top1 是「询问小鲸鱼能做什么」。
+        #
+        # 所以**不注册** vector/bm25/raw_text，不是给它们调权重。
+        from memory.core.provenance import GRAPH_ONLY_INTENTS as _GRAPH_ONLY
+
+        _graph_only = _prov_intent in _GRAPH_ONLY
+
         semantic_on = bool(getattr(settings, "SEMANTIC_EXPAND_ENABLED", False))
         # spec 070：交集查询默认**开** —— 它要求「同时涉及两端」，
         # 天然带约束，不会像 069 的并集那样噪。
         intersection_on = bool(getattr(
             settings, "INTERSECTION_ENABLED", True))
-        workers = (3 + (1 if raw_text_on else 0)
+        workers = (3 + (1 if raw_text_on and not _graph_only else 0)
                    + (1 if semantic_on else 0)
                    + (1 if _hier_dir else 0)
                    + (1 if _prov_intent else 0))
         pool = ThreadPoolExecutor(max_workers=workers)
         try:
-            futures = {
-                "vector": pool.submit(_timed("vector", run_vector)),
-                "bm25": pool.submit(_timed("bm25", run_bm25)),
-                "graph": pool.submit(_timed("graph", run_graph)),
-            }
-            if raw_text_on:
+            futures: dict[str, Any] = {}
+            # spec 074：只查图的意图**不注册内容通道** —— 不是调权重。
+            #
+            # `activity`（某人最近在忙什么）的答案是「此人参与的事件按时间倒序」，
+            # 内容通道只会带入噪声（实测 top1 变成「询问小鲸鱼能做什么」）。
+            if not _graph_only:
+                futures["vector"] = pool.submit(
+                    _timed("vector", run_vector))
+                futures["bm25"] = pool.submit(_timed("bm25", run_bm25))
+            # spec 074：只查图的意图**不再走 `graph` 通道**。
+            #
+            # `graph` 通道是「按共享实体扩展」，它会把 query 里的
+            # 噪声实体（如 `东西`）当成锚点扩展，产出无关候选，
+            # 在 RRF 里与 provenance 的正确答案**平票**（都是第 1 名）。
+            # 实测：加入 graph 通道后 top1 变成「乌角鲨发了图片…」。
+            if not _graph_only:
+                futures["graph"] = pool.submit(
+                    _timed("graph", run_graph))
+            if raw_text_on and not _graph_only:
                 futures["raw_text"] = pool.submit(
                     _timed("raw_text", run_raw_text)
                 )
@@ -1090,6 +1159,7 @@ def recall(
             "provenance_intent": _prov_intent or None,
             "provenance_hits": len(prov_ids),
             "provenance_seeds": list(_prov_seeds),
+            "graph_only": _graph_only,
             "original_lookup": _orig_lookup,
             "original_signal": _orig_signal or None,
         }
@@ -1309,7 +1379,19 @@ def recall(
         #
         # 回填上限 `GRAPH_META_LIMIT`：图通道最多 50 个 id，全量拉一次
         # 也只是几十次本地 REST，但没必要 —— 排在前面的才是要用的。
-        graph_ids = list(channels.get("graph") or [])
+        # spec 074：**所有「只给 id」的通道都要回填**。
+        #
+        # spec 051 踩过一次（原文通道忘了加进来），spec 071 又踩了一次
+        # （provenance / hierarchy 只给 id，于是 50 条候选被第 7 步全滤掉，
+        # 表现为「通道有数据但 materials=0」）。
+        #
+        # 列成常量：以后加新的「只给 id」通道时，一眼能看出该改哪里。
+        _ID_ONLY_CHANNELS = ("graph", "provenance", "hierarchy")
+        graph_ids = [
+            eid
+            for _ch in _ID_ONLY_CHANNELS
+            for eid in (channels.get(_ch) or [])
+        ]
         missing = [eid for eid in graph_ids if eid and eid not in meta]
         backfilled = 0
         if missing:
@@ -1428,7 +1510,15 @@ def recall(
         # 这是 ADR A27 的核心断言（kill 服务后材料集非空 + trace 标 skipped）。
         # `RERANK_CANDIDATES` 真的在这里生效：rerank 是 CPU 上的昂贵操作，
         # 候选越多越慢（实测每批 ~0.3s）。截断后再送，不是只写个配置放着。
-        rerank_pool = scored[: settings.RERANK_CANDIDATES]
+        # spec 074：**只查图的意图跳过 rerank**。
+        #
+        # rerank 是 cross-encoder，打的是「query 与 summary 的内容相似度」。
+        # 而「便携式最近在忙什么东西」要的是**结构**（他参与过哪些事）——
+        # 答案卡「便携式说内穿不稳定」不含「忙」「最近」，内容相似度不高，
+        # 会被压到阈值以下，最终 materials=0（实测）。
+        #
+        # 结构命中不需要内容重排：provenance 已经按时间倒序排好了。
+        rerank_pool = [] if _graph_only else scored[: settings.RERANK_CANDIDATES]
         rerank_result = rerank(
             query,
             [
@@ -1473,6 +1563,7 @@ def recall(
         _inv_trace: dict[str, Any] = {"inverted_rerank": False}
         if (
             getattr(settings, "INVERTED_RERANK_ENABLED", False)
+            and not _graph_only
             and not (not rerank_result.skipped and rerank_result.scores)
         ):
             try:
@@ -1494,7 +1585,9 @@ def recall(
             budget_tokens=settings.CONTEXT_TOKEN_BUDGET,
             min_k=settings.RECALL_TOP_K_MIN,
             max_k=settings.RECALL_TOP_K_MAX,
-            min_score=settings.RECALL_COUNT_MIN_SCORE,
+            # spec 074：只查图时不做内容阈值过滤（结构命中无内容分数可言）
+            min_score=(0.0 if _graph_only
+                       else settings.RECALL_COUNT_MIN_SCORE),
             drop_ratio=settings.RECALL_DROP_RATIO,
             gap_ratio=settings.RECALL_GAP_RATIO,
         )

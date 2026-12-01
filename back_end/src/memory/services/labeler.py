@@ -1296,16 +1296,27 @@ def bootstrap_dictionary(
     store = WeaviateStore(settings)
     try:
         for ns in [namespace, *[n for n in (extra_namespaces or ()) if n and n != namespace]]:
-            try:
-                rows = store.list_all(ns)
-            except Exception as exc:  # noqa: BLE001 - 某个域读不到就算了
-                logger.debug("bootstrap: 读 %s 失败: %s", ns, exc)
-                continue
-            for r in rows:
-                for name in r.get("entity_names") or []:
-                    key = str(name or "").strip()
-                    if key:
-                        freq[key] = freq.get(key, 0) + 1
+            # **必须翻页**：`list_all` 默认只读 1000 张，而 v2 有 3964 张。
+            # 实测只读一页时只拿到 209 个名字（实际 2479 个 Person），
+            # `便携式🦆🍗` 这种名字不在词典里 → 查询抽不出实体。
+            _PAGE = 500
+            _off = 0
+            while True:
+                try:
+                    rows = store.list_all(ns, limit=_PAGE, offset=_off)
+                except Exception as exc:  # noqa: BLE001 - 某个域读不到就算了
+                    logger.debug("bootstrap: 读 %s@%d 失败: %s", ns, _off, exc)
+                    break
+                if not rows:
+                    break
+                for r in rows:
+                    for name in r.get("entity_names") or []:
+                        key = str(name or "").strip()
+                        if key:
+                            freq[key] = freq.get(key, 0) + 1
+                if len(rows) < _PAGE:
+                    break
+                _off += _PAGE
     finally:
         try:
             store.close()

@@ -49,9 +49,13 @@ def test_detect_agent() -> None:
 
 
 def test_normal_query_not_provenance() -> None:
-    """常规 query 不该被判成溯源 —— 否则会错误升权图。"""
-    for q in ("关于乌角鲨的事", "猫猫糕", "Veronica最近怎么样",
-              "上厕所不冲厕所", ""):
+    """常规 query 不该被判成溯源 —— 否则会错误升权图。
+
+    注意：「Veronica最近怎么样」**已不算常规** —— spec 074 把
+    「最近怎么样」加进 activity 意图词（那是「某人最近在忙什么」的变体）。
+    这个测试只留真正没有意图词的 query。
+    """
+    for q in ("关于乌角鲨的事", "猫猫糕", "上厕所不冲厕所", ""):
         assert detect_provenance(q) is None, q
 
 

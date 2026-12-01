@@ -834,17 +834,25 @@ class WeaviateStore:
         rows = (data.get("Get") or {}).get(COLLECTION) or []
         return {str(r["event_id"]) for r in rows if r.get("event_id")}
 
-    def list_all(self, namespace: str, *, limit: int = 1000) -> list[dict[str, Any]]:
-        """列出某 namespace 下所有未删除的卡。
+    def list_all(
+        self, namespace: str, *, limit: int = 1000, offset: int = 0
+    ) -> list[dict[str, Any]]:
+        """列出某 namespace 下未删除的卡（支持分页）。
 
-        管理接口的数据量是「一个人多年的记忆」，几百到几千条，
-        一次性拉全量足够；真到上万条再换游标分页。
+        ## 为什么要 offset
+
+        spec 074 实测：默认 `limit=1000` 而 v2 有 **3964 张卡** ——
+        `bootstrap_dictionary` 只读到前 1000 张，拿到 **209** 个名字
+        （实际 2479 个 Person）。于是 `便携式🦆🍗`（47 件事）不在词典里，
+        `extract_entities('便携式在忙什么')` 返回空 → 查不到东西。
+
+        调用方要全量时按 `limit` 循环 `offset` 翻页。
         """
         self.ensure_collection()
         query = (
             "query {"
             " Get { MemoryEvent("
-            f"limit: {int(limit)}, where: "
+            f"limit: {int(limit)}, offset: {int(offset)}, where: "
             + self._where_graphql(namespace)
             + f") {{{self._ADMIN_FIELDS} _additional {{ id }} }} }} }}"
         )
