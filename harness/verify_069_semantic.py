@@ -27,7 +27,7 @@ from memory.services.labeler import bootstrap_dictionary  # noqa: E402
 from memory.services.local_paths import load_settings_from_project  # noqa: E402
 from memory.services.recall import recall  # noqa: E402
 
-NS = "qq-505456846-v2"
+NS = "qq-10000000001-v2"
 QUERIES = [
     "关于乌角鲨的事",
     "大肥在忙什么",

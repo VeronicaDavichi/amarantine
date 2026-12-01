@@ -20,7 +20,10 @@ data/
 !.env.example
 
 # 模型权重（本地下载，约 2.2 GB）
-models/
+# 只忽略仓库根目录的模型权重（bge-m3 等）。
+# **不能写裸 `models/`** —— 它会匹配任意层级，
+# 把 `back_end/src/memory/models/` 的源码也吞掉（实测踩过）。
+/models/
 
 # 前端
 node_modules/

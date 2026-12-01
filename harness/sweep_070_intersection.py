@@ -22,7 +22,7 @@ from memory.services.labeler import bootstrap_dictionary  # noqa: E402
 from memory.services.local_paths import load_settings_from_project  # noqa: E402
 from memory.services.recall import recall  # noqa: E402
 
-NS = "qq-505456846-v2"
+NS = "qq-10000000001-v2"
 # 这些 query 明确提到两个人 → 交集有输入
 QUERIES = [
     "Veronica 和 Davichi 之间有什么",

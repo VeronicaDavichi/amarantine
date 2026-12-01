@@ -24,7 +24,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 from memory.services.local_paths import load_settings_from_project
 
-NS = sys.argv[1] if len(sys.argv) > 1 else "qq-505456846-v2"
+NS = sys.argv[1] if len(sys.argv) > 1 else "qq-10000000001-v2"
 OUT = f"/mnt/e/PycharmProjects/amarantine/backups/persons-{NS}.json"
 
 s = load_settings_from_project()

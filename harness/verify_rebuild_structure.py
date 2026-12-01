@@ -10,7 +10,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 from memory.services.local_paths import load_settings_from_project
 
-NS = "qq-505456846-v2"
+NS = "qq-10000000001-v2"
 s = load_settings_from_project()
 NEO = "http://127.0.0.1:7474/db/neo4j/tx/commit"
 auth = "Basic " + base64.b64encode(

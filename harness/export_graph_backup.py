@@ -38,7 +38,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 from memory.services.local_paths import load_settings_from_project
 
-NS = sys.argv[1] if len(sys.argv) > 1 else "qq-505456846-v2"
+NS = sys.argv[1] if len(sys.argv) > 1 else "qq-10000000001-v2"
 OUT_DIR = "/mnt/e/PycharmProjects/amarantine/backups"
 
 s = load_settings_from_project()

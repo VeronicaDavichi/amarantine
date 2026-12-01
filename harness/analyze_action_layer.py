@@ -11,7 +11,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 from memory.services.local_paths import load_settings_from_project
 
-NS = "qq-505456846-v2"
+NS = "qq-10000000001-v2"
 s = load_settings_from_project()
 NEO = "http://127.0.0.1:7474/db/neo4j/tx/commit"
 auth = "Basic " + base64.b64encode(
@@ -33,7 +33,7 @@ def cy(q, params=None):
 
 print("=== 1) 备份里的 ACTION 层长什么样 ===")
 import glob
-f = sorted(glob.glob("/mnt/e/PycharmProjects/amarantine/backups/graph-qq-505456846-v2-*.json"))[-1]
+f = sorted(glob.glob("/mnt/e/PycharmProjects/amarantine/backups/graph-qq-10000000001-v2-*.json"))[-1]
 d = json.load(open(f, encoding="utf-8"))
 
 actions_nodes = [n for n in d["nodes"] if "Action" in n["labels"]]

@@ -36,7 +36,7 @@ sys.path.insert(0, "/mnt/e/PycharmProjects/amarantine/back_end/src")
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="从 Weaviate 卡重建图")
-    ap.add_argument("--namespace", default="qq-505456846-v2")
+    ap.add_argument("--namespace", default="qq-10000000001-v2")
     ap.add_argument("--limit", type=int, default=0,
                     help="只处理前 N 张（0 = 全部，调试用）")
     ap.add_argument("--apply", action="store_true",
