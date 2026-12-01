@@ -339,6 +339,85 @@ def recall(
                 "intersection_error": f"{type(exc).__name__}"}
         return result
 
+    def _apply_two_hops(result: RecallResult) -> RecallResult:
+        """两跳图扩展（spec 072）：从命中卡再扩一层，只用「有连接」这个事实。
+
+        ## 用户的设计
+
+        > 我们查的是事情 A 的细节，他的肇事者是 B，影响了 C 的精神状态，
+        > 查出来后自动再扩一层，把 B 有关的其他事情和人和物、
+        > A 有关的人事物、C 有关的人事物，都拉出来
+
+        ## 关键约束
+
+        - **种子是已命中的卡**（不是 query 实体）—— 与并集同一个道理
+        - 第二跳**只从人/物出发**（实测从事件出发会被 `RELATED` 大网淹没）
+        - 关系类型**查出来但不用于过滤**（用户：「不用区分但结果要有」）
+
+        ## 为什么取 max 合并、不进 RRF
+
+        第二跳是间接关联。进 RRF 会给它投票权，稀释直接命中的排名 ——
+        正是 spec 069 C 犯过的错。
+        """
+        if not bool(getattr(settings, "TWO_HOP_ENABLED", True)):
+            return result
+        mats = result.materials or []
+        if not mats:
+            return result
+        try:
+            from memory.core.graph_ops import merge_by_max
+            from memory.core.two_hop import expand_two_hops
+
+            seeds = [str(m.get("event_id")) for m in mats[: int(getattr(
+                settings, "TWO_HOP_SEEDS", 5))] if m.get("event_id")]
+            if not seeds:
+                return result
+            got = expand_two_hops(
+                seeds, namespace, settings=settings,
+                total=int(getattr(settings, "TWO_HOP_TOTAL", 60)),
+                max_seeds=int(getattr(settings, "TWO_HOP_SEEDS", 5)),
+            )
+            if not got.ok or not got.hits:
+                result.trace["two_hop"] = {
+                    "two_hop_enabled": True, "two_hop_hits": 0,
+                    "two_hop_error": got.error,
+                }
+                return result
+
+            base = float(getattr(settings, "TWO_HOP_BASE_SCORE", 0.4))
+            peak = max(1, max(h.via_count for h in got.hits))
+            extra = [
+                {"event_id": h.event_id,
+                 "score": base * (h.via_count / peak),
+                 "two_hop_via": h.via_count,
+                 "two_hop_paths": [
+                     {"node": p.node, "from_seed": p.from_seed,
+                      "to_target": p.to_target} for p in h.paths
+                 ]}
+                for h in got.hits
+            ]
+            old_ids = {m.get("event_id") for m in mats}
+            merged = merge_by_max(mats, extra)
+            result.materials = merged[: settings.RECALL_TOP_K_MAX]
+            new_ids = {m.get("event_id") for m in result.materials}
+            result.trace["two_hop"] = {
+                "two_hop_enabled": True,
+                "two_hop_seeds": len(seeds),
+                "two_hop_neighbors": got.neighbors,
+                "two_hop_hits": len(got.hits),
+                "two_hop_added": len(new_ids - old_ids),
+                # 关系类型：用户要求「结果要有」
+                "two_hop_relations": sorted({
+                    f"{p.from_seed}->{p.to_target}"
+                    for h in got.hits[:10] for p in h.paths
+                })[:8],
+            }
+        except Exception as exc:  # noqa: BLE001 - 增强项
+            logger.warning("两跳扩展失败（忽略）: %s", exc)
+            result.trace["two_hop"] = {
+                "two_hop_error": f"{type(exc).__name__}"}
+        return result
+
     def _apply_union_expansion(result: RecallResult) -> RecallResult:
         """并集扩展：从**已命中的卡**出发，顺语义边摸到相关实体，再搜一轮。
 
@@ -470,6 +549,8 @@ def recall(
         # 它依赖主结果（要从命中的卡里拿实体做锚点），不能并行。
         result = _apply_intersection(result)
         result = _apply_union_expansion(result)
+        # spec 072：两跳扩展放在最后 —— 它要用**已完成**的材料当种子。
+        result = _apply_two_hops(result)
         result.elapsed_ms = (time.monotonic() - t0) * 1000
         result.channel_ms = dict(channel_ms)
         return _with_trace(result, trace_store=trace_store, namespace=namespace, query=query)
