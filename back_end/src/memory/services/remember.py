@@ -280,8 +280,12 @@ def remember_event(
     )
 
     # 6) 内容哈希主键（namespace 参与，防跨域撞 id）
+    # spec 067：有原文时锚定首条 quote_id，让 summary 变成可更新字段。
+    # 没有原文（纯 memory_remember）时退回内容哈希，行为不变。
+    _anchor = (raw_quote_ids[0] if raw_quote_ids else None)
     event_id = make_event_id(
         namespace=namespace,
+        anchor=_anchor,
         date_start=date_range.start,
         date_end=date_range.end,
         types=labels.types,

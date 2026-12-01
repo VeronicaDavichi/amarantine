@@ -35,7 +35,7 @@ from memory.services.entity_attention import AttentionStore  # noqa: E402
 from memory.services.local_paths import load_settings_from_project  # noqa: E402
 from memory.services.raw_quote import db_path_from_settings  # noqa: E402
 
-NS = "qq-505456846-v2"
+NS = "qq-10000000001-v2"
 NAMES = [
     ("鱼鱼子", 0.9, "用户澄清：群里实际就这么叫（QQ 2127217808）"),
     ("鱼鱼子sleepy", 0.9, "同一人的 QQ 正式昵称，保留覆盖"),

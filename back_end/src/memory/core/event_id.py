@@ -54,20 +54,52 @@ def make_event_id(
     types: Iterable[str],
     entity_names: Iterable[str],
     summary: str,
+    anchor: str | None = None,
 ) -> str:
-    """按 ADR 规则生成内容哈希主键。
+    """生成事件主键。
+
+    ## 两种规则
+
+    **有 `anchor`（spec 067）**：锚定不可变的外部标识，摘要不参与哈希。
+
+    ```
+    canonical = namespace + "|anchor|" + anchor
+    ```
+
+    `anchor` 应该是**原文的 quote_id** —— 原文是事实层，只增不删，
+    永不变。实测 3964 张卡的首个 quote **零碰撞**。
+
+    这样 `summary` 变成**可更新字段**：后文补充了信息、或发现了更准的
+    描述，直接改摘要即可，id 不变、不会裂成两条卡。
+
+    **没有 `anchor`**：退回 ADR D1 的内容哈希规则（摘要参与）。
+    用于纯 `memory_remember`（没有原文的场合）。
+
+    ## 为什么是「首个原文」而不是「所有原文」
+
+    多对一：一张卡可能挂 30 条原文，但锚点只能是一个稳定的东西。
+    用首条即可 —— 它在卡的生命周期里不会变（原文只增不删），
+    而追加原文不会影响它。
 
     Args:
         namespace: 记忆域，参与哈希（防跨域撞 id）。
         date_start: 事件起始日。
-        date_end: 事件结束日；``None`` 表示持续中，参与哈希为空串。
-        types: 类型标签集合（内部排序后拼接，与顺序无关）。
-        entity_names: 实体名集合（同上）。
-        summary: 事件摘要。
+        date_end: 事件结束日；``None`` 表示持续中。
+        types: 类型标签集合（仅无 anchor 时参与哈希）。
+        entity_names: 实体名集合（仅无 anchor 时参与哈希）。
+        summary: 事件摘要（仅无 anchor 时参与哈希）。
+        anchor: 稳定锚点（通常 = `raw_quote_ids[0]`）。
 
     Returns:
         形如 ``evt_0123456789abcdef`` 的 id。
     """
+    if anchor:
+        # 新规则：锚定不可变标识。前缀 `a|` 与老规则的字段拼接区分开，
+        # 避免「anchor 恰好长得像某个 summary」时撞 id。
+        canonical = f"{namespace}\x1fa\x1f{anchor}"
+        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        return PREFIX + digest[:HASH_LEN]
+
     canonical = build_canonical(
         namespace=namespace,
         date_start=date_start,

@@ -414,6 +414,68 @@ class WeaviateStore:
 
     # ---------- 读回 ----------
 
+    def update_summary(
+        self, namespace: str, event_id: str, summary: str
+    ) -> bool:
+        """**显式**改写一张卡的摘要（spec 067）。
+
+        ## 与 `backfill_event` 的分工
+
+        - `backfill_event`：补**缺失**字段，**不覆盖**已有值。
+          理由：重复上报不该悄悄改写历史（那是事实层）。
+        - `update_summary`（本方法）：**显式**改内容。
+          用于「后文补充了信息、或发现了更准的描述」。
+
+        两者不能合并 —— 一个防意外，一个表意图。
+
+        ## 同步 `summary_tokens`
+
+        摘要是 BM25 的索引字段。只改 `summary` 不改 tokens 的话，
+        新措辞搜不到、旧措辞还能搜到 —— 那比不改更糟。
+
+        ## 不碰向量
+
+        spec 052 之后向量由**原文窗口**生成，与摘要无关。所以改摘要
+        不需要重算向量，也不必重新 embedding（省钱、避免漂移）。
+
+        Args:
+            namespace: 域（参与 uid 计算）。
+            event_id: 卡 id。
+            summary: 新摘要。
+
+        Returns:
+            True = 真的改了；False = 对象不存在或 PATCH 失败。
+
+        Raises:
+            ValueError: 摘要为空。
+        """
+        from memory.core.tokenize import tokenize_for_index
+
+        text = (summary or "").strip()
+        if not text:
+            raise ValueError("摘要不能为空")
+        uid = deterministic_uuid(namespace, event_id)
+        patch = {
+            "summary": text,
+            "summary_tokens": tokenize_for_index(text),
+        }
+        try:
+            resp = self._http.patch(
+                f"{self._base}/v1/objects/{COLLECTION}/{uid}",
+                json={"properties": patch},
+            )
+        except httpx.HTTPError as exc:
+            logger.warning("改摘要失败 uid=%s: %s", uid, exc)
+            return False
+        if resp.status_code not in (200, 204):
+            logger.warning(
+                "改摘要返回 %s uid=%s: %s",
+                resp.status_code, uid, resp.text[:200],
+            )
+            return False
+        logger.info("摘要已更新 | %s | %s", event_id, text[:40])
+        return True
+
     def backfill_event(self, card: EventCard, *, anomaly: str | None = None) -> int:
         """把**缺失的内容字段**补到已存在的对象上，返回补了几个。
 
