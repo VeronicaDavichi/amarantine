@@ -769,6 +769,25 @@ def _write_graph_with_intent(
         raise
 
     graph_ok = bool(getattr(outbox, "ok", False))
+
+    # spec 076：**高 attention 主体**的延伸节点。
+    #
+    # 用户：「a 的 attention 很高……可以记一个 a 延伸出去的人物节点，
+    # a 的母亲，状态：已死亡」。
+    #
+    # 只对 attention 达标的主体做（「适量」）：
+    # - 它们是用户真正在意的，多花一次 LLM 调用值得
+    # - 全部名字都做会让成本线性增长、且低关注度的延伸是噪声
+    #
+    # 失败只记 warning，**不阻断写卡** —— 延伸节点是增强项。
+    if graph_ok and bool(getattr(settings, "SATELLITE_ENABLED", True)):
+        _write_satellite_facts(
+            card,
+            settings=settings,
+            namespace=namespace,
+            raw_text=_satellite_source_text(card, namespace, settings),
+        )
+
     if graph_ok:
         _complete_intent(intent_id, settings=settings, intent_store=intent_store)
     else:
@@ -780,6 +799,92 @@ def _write_graph_with_intent(
             now=now,
         )
     return graph_ok, (pending and not graph_ok), outbox
+
+
+def _satellite_source_text(card: object, namespace: str,
+                           settings: Settings) -> str:
+    """取延伸节点要读的源文本。
+
+    优先**原话**（LLM 需要看到「你妈死了」这种措辞才知道亲属生死），
+    没有原文时退回摘要。
+    """
+    qids = [str(x) for x in (getattr(card, "raw_quote_ids", None) or [])]
+    if qids:
+        try:
+            from memory.services.raw_quote import (
+                RawQuoteStore,
+                db_path_from_settings,
+            )
+
+            texts = RawQuoteStore(db_path_from_settings(settings)).texts_for(
+                namespace, qids)
+            if texts:
+                return "\n".join(texts)
+        except Exception as exc:  # noqa: BLE001 - 退回摘要
+            logger.debug("取延伸节点原文失败（退回摘要）: %s", exc)
+    return str(getattr(card, "summary", "") or "")
+
+
+def _write_satellite_facts(
+    card: object,
+    *,
+    settings: Settings,
+    namespace: str,
+    raw_text: str,
+) -> None:
+    """为高 attention 主体写延伸节点（spec 076）。
+
+    整个函数吞掉所有异常 —— 写卡是主路径，延伸节点是附加信息。
+    """
+    try:
+        from memory.core.satellite import pick_subjects
+        from memory.services.satellite_graph import (
+            extract_with_llm,
+            write_satellite_edges,
+        )
+
+        names = [
+            str(e.name)
+            for e in (getattr(card, "entities", []) or [])
+            if getattr(e, "name", None)
+        ]
+        subjects = pick_subjects(names, namespace, settings=settings)
+        if not subjects:
+            return
+        if not raw_text.strip():
+            return
+
+        max_subj = int(getattr(settings, "SATELLITE_MAX_SUBJECTS", 1))
+        facts = []
+        for subject in subjects[:max_subj]:
+            facts.extend(extract_with_llm(
+                text=raw_text, subject=subject, settings=settings))
+        if not facts:
+            return
+
+        from neo4j import GraphDatabase
+
+        drv = GraphDatabase.driver(
+            str(settings.NEO4J_URI),
+            auth=(str(settings.NEO4J_USER), str(settings.NEO4J_PASSWORD)),
+        )
+        try:
+            with drv.session() as session:
+                n = write_satellite_edges(
+                    session,
+                    namespace=namespace,
+                    facts=facts,
+                    created_at=str(getattr(card, "ingested_at", "")),
+                )
+            if n:
+                logger.info(
+                    "延伸节点 | %s 主体 %s 写入 %d 条",
+                    getattr(card, "event_id", "?"), subjects[:max_subj], n,
+                )
+        finally:
+            drv.close()
+    except Exception as exc:  # noqa: BLE001 - 增强项
+        logger.warning("延伸节点失败（忽略）: %s", exc)
 
 
 def _record_surname_declarations(

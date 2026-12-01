@@ -165,6 +165,25 @@ class Settings(BaseSettings):
     #: 否则它不出现在 config-reference、也不受 .env 控制，等于隐形开关。
     SUBORDINATION_LABEL_ENABLED: bool = True
 
+    # ---------- 关注度延伸节点（spec 076）----------
+    #
+    # 用户：「a 的 attention 很高……可以记一个 a 延伸出去的人物节点，
+    # a 的母亲，状态：已死亡」。
+    #
+    # 高 attention 的人才值得多花一次 LLM 调用去挖**长期背景事实**
+    # （亲属生死、职业、拥有的东西）—— 这些不参与事件，只挂在主体身上。
+    #
+    # 低 attention 不做：成本线性增长，而且低关注度的延伸是噪声。
+    SATELLITE_ENABLED: bool = True
+    #: 只有 attention ≥ 这个值的主体才建延伸节点
+    SATELLITE_MIN_ATTENTION: float = 0.7
+    #: 每条事件最多几个主体（控制 LLM 调用次数与节点数量，「适量」）
+    SATELLITE_MAX_SUBJECTS: int = 1
+    #: 每个主体最多几条延伸事实
+    SATELLITE_MAX_PER_EVENT: int = 3
+    #: LLM 输出额度
+    SATELLITE_MAX_TOKENS: int = 800
+
     # ---------- 检索默认模式（spec 075）----------
     #
     # 用户：「recall 的时候默认状态就是只查图，只有意图判定（这个意图判定
