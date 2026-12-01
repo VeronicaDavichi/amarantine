@@ -164,6 +164,14 @@ def remember_event(
     #: 认出几件事，而 `raw_quote_ids[0]` 相同就会算成同一个 `event_id`，
     #: 后一件被当成「重复上报」静默丢掉。锚点只进哈希，不出现在卡上。
     anchor: str | None = None,
+    #: 这条卡得到的结论（spec 068 commit 通道）。
+    #:
+    #: `EventCard` 一直有这个字段、`_BACKFILL_FIELDS` 也认它，
+    #: 但 `remember_event` 从来没接过——典型的「组件在、接线没接」。
+    #: 默认 `None` = 不写，与改造前逐字等价。
+    conclusion: str | None = None,
+    #: 这条卡留下哪些未解决项（同上）。
+    unresolved: list[str] | None = None,
     #: 对 summary 里那些实体的关注度 0–1（spec 053 补充）。
     #:
     #: **只写关注度表，不改这条卡的摘要** —— 拿到的是已切好的 summary，
@@ -337,6 +345,10 @@ def remember_event(
         # 原文溯源（ADR 4.8）。**不参与 `event_id` 哈希** —— 否则同一段摘要
         # 因为挂在不同 quote 上会被当成两个事件，幂等直接失效。
         raw_quote_ids=list(raw_quote_ids or []),
+        # spec 068：结论与未解决项。字段早就在 EventCard 上、
+        # `_BACKFILL_FIELDS` 也认，只是 remember_event 从来没接过。
+        conclusion=conclusion,
+        unresolved=list(unresolved or []),
     )
     card.check_invariants()
 

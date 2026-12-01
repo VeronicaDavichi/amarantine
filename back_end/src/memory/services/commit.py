@@ -321,6 +321,11 @@ def run_commit(
     session_id: str | None = None,
     context: list[Mapping[str, Any]],
     events: list[Mapping[str, Any]],
+    #: 让 LLM 决定「该记了」的那条消息（spec 068 复核后新增）。
+    #:
+    #: **如果它不在 `context` 里，会一并写入原文表** —— 否则这条真实消息
+    #: 就永久丢了（事实层缺口不可恢复）。在 context 里则不重复写（幂等）。
+    trigger: Mapping[str, Any] | None = None,
     store: Any = None,
     embedder: Any = None,
     graph_writer: Any = None,
@@ -378,6 +383,31 @@ def run_commit(
         quote_ids.append(qid)
         speakers.append(speaker)
 
+    # 1.5) trigger 也落库（spec 068 复核后新增）
+    #
+    # HTTP 层原先只把 trigger 写日志。若调用方没把它放进 `context`，
+    # 那条真实消息就**永久丢了**（事实层缺口，不可恢复）。
+    #
+    # 在 context 里就不重复写 —— `quote_id` 由内容哈希决定，`put` 幂等。
+    if trigger:
+        _t_speaker, _t_text = resolve_turn(trigger)
+        _t_qid = quote_id_for(
+            namespace=namespace,
+            source=source,
+            session_id=session_id,
+            ts=trigger.get("ts"),
+            text=_t_text,
+        )
+        raw.put(
+            namespace=namespace,
+            quote_id=_t_qid,
+            text=_t_text,
+            role=DEFAULT_ROLE,
+            source=source,
+            ts=trigger.get("ts"),
+            session_id=session_id,
+        )
+
     # 2) 实体先灌词典 —— `remember_event` 内部的 jieba 抽取必须已经认识它们。
     #
     # 灌的是**确定性信息**：说话人是真人名，entities 是 LLM 指名道姓给的。
@@ -416,6 +446,10 @@ def run_commit(
                 anchor=anchor,
                 attention=top,
                 emotion_intensity=float(ev.get("emotion_intensity") or 0.0),
+                # spec 068：这两个字段原先只接收不落库（静默丢弃）
+                conclusion=(str(ev["conclusion"]).strip()
+                            if ev.get("conclusion") else None),
+                unresolved=[str(x) for x in (ev.get("unresolved") or [])],
                 session_id=session_id,
                 msg_time=_event_msg_time(ev, context),
                 settings=settings,

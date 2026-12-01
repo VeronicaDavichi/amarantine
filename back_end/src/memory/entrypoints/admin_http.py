@@ -2709,6 +2709,9 @@ def create_app(
                 session_id=body.session_id,
                 context=[t.model_dump() for t in body.context],
                 events=[e.model_dump() for e in body.events],
+                # trigger 不在 context 里时由 service 一并落库 ——
+                # 否则那条真实消息就永久丢了（spec 068 复核后修）。
+                trigger=(body.trigger.model_dump() if body.trigger else None),
             )
         except CommitError as exc:
             raise HTTPException(

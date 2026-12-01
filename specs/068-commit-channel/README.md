@@ -239,3 +239,89 @@ Notes 里预言的边界（「将来允许多卡共享同一条原文，就要�
 
 `recall()` 的检索逻辑、`entity_id`、图的写入、`make_event_id` 本身、摘要更新
 （`update_summary`）。commit 只是新增的一条写入路径，不改任何读取侧语义。
+
+## 复核（主代理独立审查，2026-12-01）
+
+子代理交付后，主代理按【验证】约定**独立跑了一遍**，发现两个真缺口并修掉。
+
+### 复核方式
+
+1. 自己跑 `pytest -q` → 1920 passed（与子代理汇报一致）
+2. 自己跑 `harness/verify_068_commit.py` → EXIT=0（真实 Weaviate/Neo4j/SQLite）
+3. **另写 `harness/review_068_edges.py` 专攻三个保守取舍**，走真实 HTTP
+
+### 缺口一：`trigger` 不落库 → 消息永久丢失
+
+子代理的设计是「`trigger` 只写日志」，理由是「否则 `quote_ids` 与 `context`
+对不上号」。
+
+**实测发现问题**：如果调用方**没把 trigger 放进 `context`**，那条消息就
+永久丢了 —— 事实层缺口，不可恢复。
+
+```
+修复前：原文表含 TRIGGER_ONLY → 0 条   ← 丢了
+修复后：原文表含 TRIGGER_ONLY → 1 条   ✓
+```
+
+**修法**：`run_commit` 接受 `trigger`，若它不在 context 里则一并写入原文表。
+幂等靠 `quote_id`（内容哈希），在 context 里时不重复写。
+
+「`quote_ids` 对不上号」的顾虑仍然成立，所以 `quote_ids` 仍然只对应 context ——
+trigger 写库但不出现在响应里。语义清楚：**响应描述 context，trigger 是额外保全**。
+
+### 缺口二：`conclusion` / `unresolved` 静默丢弃
+
+子代理写「只接收不落库（不顺手扩 `remember_event`）」。
+
+**这是个真问题**：`EventCard` 早就有这两个字段、`_BACKFILL_FIELDS` 也认它们，
+只是 `remember_event` 从来没接过 —— 又是**「组件在、接线没接」**
+（与 spec 057 / 062 / 065 同一类）。
+
+用户传了字段却不生效，比不提供这个字段更糟：**它静默骗人**。
+
+**修法**：`remember_event` 加两个可选参数，透传到 `EventCard`；commit 传下去。
+默认 `None` / `[]`，与改造前逐字等价。
+
+```
+修复前：conclusion=None  unresolved=[]
+修复后：conclusion='结论应该是这句话'  unresolved=['待办A','待办B']  ✓
+```
+
+### 三个「担心」里有一个是多余的
+
+担心：兜底锚点第三层用摘要 → 改摘要后重报会算出新 id，破坏 spec 067。
+
+**实测证明不会**：兜底锚点用的是**请求里的**摘要，不是库里的。
+改库里的摘要不影响重报。
+
+```
+证据集相同的两张卡 → id 不同 ✓
+改其中一张的摘要后重报 → id 与首次一致 ✓
+一般情况（单条原文）改摘要后重报 → id 一致 ✓
+```
+
+已加单测锁住（`test_summary_change_does_not_change_id`）。
+
+### 测试自身的坑（记下来）
+
+写回归测试时踩了两次：
+
+1. `db_path_from_settings(Settings())` 会算出**真实开发库**，
+   而 fixture 把 store 指向 tmp → 断言去查真库拿到空结果
+2. `commit.py` / `entity_attention.py` 都在**模块级** import 了
+   `db_path_from_settings`，只 patch `raw_quote` 不影响它们
+
+修法：fixture 返回 `(client, db_path)`，并 patch 每一个使用方模块。
+
+**与 recall.py 那个「函数内 import 遮蔽模块级符号」是同一类陷阱的两面**：
+一个是遮蔽，一个是绑定 —— 都导致 patch 打不中。
+
+### 复核后的证据
+
+```
+全量测试    1926 passed（原 1920 + 新增 6 条回归）
+verify_068  EXIT=0
+review_068  trigger ✓ / conclusion ✓ / unresolved ✓ / 锚点边界 ✓
+```
+
+新增 `tests/test_068_commit_review.py`（6 条）锁住这些修复。
