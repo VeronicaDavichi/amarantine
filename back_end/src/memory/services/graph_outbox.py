@@ -54,6 +54,13 @@ ADR D2 的红线是「**图可丢弃重建**」：
 | `last_seen` | 每次命中都更新 |
 | `prior_confidence` | **只在创建时**写 = 当时的 `confidence`，之后不变 |
 | `confidence` | 由 `prior_confidence` + `evidence_count` 按饱和公式重算 |
+| `prior_subordination` | **只在创建时**写 = 当时的 `subordination`（spec 071） |
+| `subordination` | 取 `max(旧值, 本次值)`，**不随证据数增长**（与 `confidence` 正交） |
+
+`subordination`（从属矢量，spec 071）和 `confidence`（关系强度）是**两个维度**：
+前者回答「这层关系里谁在上、多深」，后者回答「这关系有多真」。同一件事说十遍，
+`confidence` 会升到接近 1，`subordination` 不动 —— 从属是「客观层级」，
+不是「证据累积」。语义表与校验在 `memory/core/subordination.py`。
 
 `prior_confidence` 必须单独存：拿上一次算出来的 `confidence` 当 prior 重算，
 就是自我强化（同一个 `n` 会越算越高、重放不幂等）。
@@ -80,6 +87,7 @@ from dataclasses import dataclass, field
 from memory.config import Settings
 from memory.core.edge_confidence import DEFAULT_TAU
 from memory.core.entity_key import key_for
+from memory.core.subordination import SubordinationError, check_edge
 from memory.services.person_key import resolve_person_key
 from memory.models.event_card import ALIAS_CONFIDENCE, AliasClaim, EventCard
 from memory.services.labeler import _judge_name as judge_name
@@ -101,6 +109,9 @@ EDGE_EVIDENCE_MAX = 50
 #: 只在 `item.confidence` 缺失时生效（老调用方 / 手工补边）。
 #: 有初判就用初判 —— 那是 LLM 的判定，不该被一个常量盖掉。
 DEFAULT_EDGE_PRIOR = 0.6
+
+#: 从属矢量（spec 071）在边上的属性名。
+SUBORDINATION_PROP = "subordination"
 
 
 def _edge_tau(settings: Settings) -> float:
@@ -138,7 +149,9 @@ def edge_accumulate_cypher(
     Returns:
         一条完整 Cypher，参数：`$created_at`（本次观测时刻）、
         `$tau`（饱和时间常数）。每行 `item` 需带
-        `evidence`（event_id 列表）、`confidence`、`label`、`source`。
+        `evidence`（event_id 列表）、`confidence`、`label`、`source`；
+        可选 `subordination`（0–1，spec 071）。缺 `subordination` 时
+        这条边**不带从属维度**（如 `ALIAS_OF`），已有值也不会被清掉。
 
     累加的语义（顺序不能换）：
 
@@ -147,7 +160,11 @@ def edge_accumulate_cypher(
     2. `size(merged) - size(before)` 得到这次**真正新增**的条数，
        `evidence_count` 按它累加（而不是按"写了几次"）；
     3. `evidence` 截到最近 `EDGE_EVIDENCE_MAX` 条；
-    4. `confidence` 用 `prior_confidence` 重算 —— 不是拿上次的结果重算。
+    4. `confidence` 用 `prior_confidence` 重算 —— 不是拿上次的结果重算；
+    5. `subordination` 取 `max(旧值, 本次值)` —— 从属是客观层级，
+       两次抽到 0.6 / 0.9 时事实更可能是 0.9（低的那次漏了信息），
+       见 `core/subordination.merge_value()`。**不随证据数增长**：
+       同一件事说十遍不会让「谁在上」更深。
 
     `ON CREATE SET` 与后续 `SET` 分开写，是因为同一子句里读到的
     `r.xxx` 都是**旧值**（`build_relations` 里踩过：同一子句里
@@ -161,6 +178,9 @@ def edge_accumulate_cypher(
         f"r.prior_confidence = coalesce(item.confidence, {DEFAULT_EDGE_PRIOR})",
         "r.source = coalesce(item.source, 'llm')",
         "r.label = coalesce(item.label, 'probable')",
+        # spec 071：从属矢量的「初判」，之后只增不减（见下方 SET）
+        f"r.prior_{SUBORDINATION_PROP} = item.{SUBORDINATION_PROP}",
+        f"r.{SUBORDINATION_PROP} = item.{SUBORDINATION_PROP}",
         *on_create_extra,
     ]
     on_create = ",\n              ".join(create_items)
@@ -183,7 +203,16 @@ SET r.evidence_count = coalesce(r.evidence_count, 0) + fresh,
     r.label = CASE WHEN r.label = 'exact' THEN 'exact'
                    ELSE coalesce(item.label, 'probable') END,
     r.source = CASE WHEN r.source = 'statement' THEN 'statement'
-                    ELSE coalesce(item.source, 'llm') END
+                    ELSE coalesce(item.source, 'llm') END,
+    // spec 071：从属矢量取**较大值**（不是累加、也不跟证据数走）。
+    // 三个分支的顺序要紧：本次没给值 (= null) 时**保留**已有值，
+    // 否则重放一条不带 subordination 的边会把客观层级擦掉。
+    r.{SUBORDINATION_PROP} = CASE
+        WHEN item.{SUBORDINATION_PROP} IS NULL THEN r.{SUBORDINATION_PROP}
+        WHEN r.{SUBORDINATION_PROP} IS NULL THEN item.{SUBORDINATION_PROP}
+        WHEN item.{SUBORDINATION_PROP} > r.{SUBORDINATION_PROP}
+            THEN item.{SUBORDINATION_PROP}
+        ELSE r.{SUBORDINATION_PROP} END
 // 饱和公式：confidence = 1 - (1-prior) * exp(-(n-1)/tau)，n 见 edge_confidence.py
 WITH r, r.prior_confidence AS prior,
      toFloat(CASE WHEN coalesce(r.evidence_count, 0) < 1 THEN 1
@@ -483,6 +512,114 @@ def _with_evidence(
     """
     evidence = [event_id] if event_id else []
     return [{**item, "evidence": evidence} for item in items]
+
+
+def split_by_subordination(
+    items: list[dict],
+    *,
+    start_kind_key: str = "head_kind",
+    start_key_key: str = "head_key",
+    end_kind_key: str = "tail_kind",
+    end_key_key: str = "tail_key",
+    value_key: str = SUBORDINATION_PROP,
+) -> tuple[list[dict], list[dict]]:
+    """按 `core.subordination.check_edge()` 校验从属值，把非法的边剔出去。
+
+    ## 为什么不抛异常
+
+    图是增强项（ADR D2）：一条边的从属值越界，不该让整次图写入失败，
+    更不该把主流程带崩。所以这里**只返回** `(kept, skipped)`，
+    由调用方打一行告警。
+
+    ## 为什么非法时**整条边**都不写
+
+    只丢掉数值、照样把边写进去，读侧就再也分不清「平级（0）」和
+    「未知（没有这个属性）」—— 而这两者对层级查询的含义完全相反。
+    写进一个不合法/未定义的从属值更糟：它是**假的断言**。
+    所以宁可不写这条边（边本身还会被下一次抽取补回来）。
+
+    ## 反向检查
+
+    同一批里 `A→B` 与 `B→A` 都给了正值的**人人/物物/事事**关系是
+    矛盾数据（「互为上级」），两条都不写。允许双向不同的组合
+    （事人/物事，见 `core.subordination.ASYMMETRIC`）照常保留 ——
+    用户的原话就是 `A -0.8-> B -0.2-> A`。
+
+    Note:
+        跨批次的反向矛盾这里看不到（第二次写入时第一次已经在图上了），
+        那属于读侧/离线核对的范围。这里只保证「同一批数据不自相矛盾」。
+
+    Args:
+        items: 待写边，每项至少带两端 `(kind, key)`。
+        start_kind_key / start_key_key / end_kind_key / end_key_key:
+            两端类型与键在 item 里的字段名。
+        value_key: 从属值字段名，默认 `subordination`。
+
+    Returns:
+        `(kept, skipped)`。`skipped` 每项带 `head` / `tail` / `value` /
+        `reason`，可直接打印。**没有该字段的 item 原样留在 `kept` 里** ——
+        不带走从属维度的边（如 `ALIAS_OF`）不该被这条校验拦下。
+    """
+    # 先按端点建索引，才能看到「同一批里的反向边」
+    values_by_end: dict[tuple[str, str, str, str], object] = {}
+    for item in items:
+        values_by_end[_endpoint_key(
+            item, start_kind_key, start_key_key, end_kind_key, end_key_key
+        )] = item.get(value_key)
+
+    kept: list[dict] = []
+    skipped: list[dict] = []
+    for item in items:
+        raw = item.get(value_key)
+        if raw is None:
+            kept.append(item)
+            continue
+        start_kind = str(item.get(start_kind_key) or "")
+        end_kind = str(item.get(end_kind_key) or "")
+        reverse_key = (
+            end_kind, str(item.get(end_key_key) or ""),
+            start_kind, str(item.get(start_key_key) or ""),
+        )
+        own_key = _endpoint_key(
+            item, start_kind_key, start_key_key, end_kind_key, end_key_key
+        )
+        reverse_value = (
+            None if reverse_key == own_key else values_by_end.get(reverse_key)
+        )
+        try:
+            value, _sem = check_edge(
+                start_kind, end_kind, raw, reverse_value=reverse_value
+            )
+        except SubordinationError as exc:
+            skipped.append({
+                "head": item.get("head"),
+                "tail": item.get("tail"),
+                "start_kind": start_kind,
+                "end_kind": end_kind,
+                "value": raw,
+                "reason": str(exc),
+            })
+            logger.warning(
+                "从属值不合法，跳过这条边（%s -[%s]-> %s）: %s",
+                item.get("head"), start_kind, item.get("tail"), exc,
+            )
+            continue
+        kept.append({**item, value_key: value})
+    return kept, skipped
+
+
+def _endpoint_key(
+    item: dict,
+    start_kind_key: str,
+    start_key_key: str,
+    end_kind_key: str,
+    end_key_key: str,
+) -> tuple[str, str, str, str]:
+    """两端 `(类型, 键)` 的四元组，只用于配反向边。"""
+    return (
+        str(item.get(start_kind_key) or ""), str(item.get(start_key_key) or ""),
+        str(item.get(end_kind_key) or ""), str(item.get(end_key_key) or ""),
+    )
 
 
 def _partition_alias_claims(

@@ -21,10 +21,16 @@
 边上的属性：`label`（exact/probable）、`evidence`（event_id 数组，去重、
 最多留 50 条）、`evidence_count`（累计条数）、`source`、`first_seen`/
 `last_seen`、`prior_confidence`（创建时的初判，之后不变）、
-`confidence`（按饱和公式由 `prior_confidence` + `evidence_count` 算出）。
+`confidence`（按饱和公式由 `prior_confidence` + `evidence_count` 算出）、
+`subordination`（从属矢量，0–1，spec 071）。
 
 `confidence` **不是** `item.confidence` 的副本（spec 069 B 修的就是这个）：
 重复写同一条边会累加证据、抬高 `confidence`，而不是每次打回常量 0.6。
+
+`subordination` **不随证据数增长**（spec 071）：它是「客观上谁在上」，
+不是「这条关系有多可信」。同一方向多次抽取取**较大值**；
+值越界 / 两端类型组合没定义语义 / 同批出现「互为上级」→ 整条边不写并告警
+（校验集中在 `graph_outbox.split_by_subordination()`，图是增强项，绝不抛）。
 """
 
 from __future__ import annotations
@@ -37,7 +43,11 @@ from datetime import datetime, timezone
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "back_end" / "src"))
 
-from memory.services.graph_outbox import edge_accumulate_cypher  # noqa: E402
+from memory.services.graph_outbox import (  # noqa: E402
+    edge_accumulate_cypher,
+    split_by_subordination,
+)
+from memory.services.llm_labeler import label_subordination_batch  # noqa: E402
 from memory.services.relations import (  # noqa: E402
     DEFAULT_THRESHOLD,
     DEFAULT_WINDOW_DAYS,
@@ -45,6 +55,29 @@ from memory.services.relations import (  # noqa: E402
     extract_statements_combined,
     merge_claims,
 )
+
+#: 行为通道的**保守默认**从属值（spec 071 T4）。
+#:
+#: ⚠️ **这不是真实抽取**。行为通道只知道「谁在做什么」，不知道层级；
+#: 所以按谓词的语义给一个先验，真实的深度留给 LLM（`label_subordination_batch`）
+#: 去抬高 —— `merge_value` 取较大值，先验只会被真实值抬上去，不会被压回来。
+#:
+#: | 谓词 | 两端 | 语义 | 先验 |
+#: |---|---|---|---|
+#: | `OWNS` | Person → Entity | 起始方是主格（谁干的） | 0.7 |
+#: | `MAINTAINS` | Person → Entity | 同上 | 0.7 |
+#: | `DEPENDS_ON` | Entity → Entity | 起始方是附属物 | 0.6 |
+#: | `COLLABORATES_WITH` | Person → Person | 协作 = **平级，必须 0** | 0.0 |
+DEFAULT_SUBORDINATION_BY_PREDICATE: dict[str, float] = {
+    "OWNS": 0.7,
+    "MAINTAINS": 0.7,
+    "DEPENDS_ON": 0.6,
+    "COLLABORATES_WITH": 0.0,
+}
+
+#: 走「抽出的事实」那侧（`exact` 陈述 / LLM 陈述）的 source 值。
+#: 只有这些边的从属值值得再问一次 LLM；行为通道用上面的保守默认。
+_STATEMENT_SOURCES = ("statement", "llm")
 
 BEHAVIOR_CYPHER = """
 MATCH (p:Person {namespace: $namespace})<-[:INVOLVES]-(e:Event)-[:ACTION]->(a:Action)
@@ -105,6 +138,81 @@ WITH DISTINCT item, h
 {_end_match("t", "tail")}
 WITH DISTINCT item, h, t""",
     )
+
+
+def default_subordination(predicate: str) -> float | None:
+    """谓词 → 保守默认从属值；表里没有就返回 None（这条边不带该维度）。"""
+    return DEFAULT_SUBORDINATION_BY_PREDICATE.get(predicate)
+
+
+def apply_subordination(
+    payloads: dict[str, list[dict]],
+    *,
+    settings,
+    use_llm: bool,
+) -> tuple[dict[str, list[dict]], dict[str, int]]:
+    """给每条待写边定 `subordination`（spec 071 T4）。
+
+    两个来源，按「这条边是怎么来的」分：
+
+    - **陈述通道**（`source` 是 `statement` / `llm`）且 LLM 可用 →
+      `label_subordination_batch()` 一次判一批。这是**真实抽取**。
+    - **其余**（行为通道、或没开 LLM）→
+      `DEFAULT_SUBORDINATION_BY_PREDICATE` 的保守默认。这是**先验，不是断言**，
+      所以取的都是偏保守的值（协作必须 0，其余 ≤ 0.7）。
+
+    **校验不在这里做**：`check_edge()` 只在 `edge_outbox.split_by_subordination()`
+    里调用一次（值越界 / 语义未定义 / 双向矛盾 → 整条边不写）。
+    这里只负责把值放进 payload，错值留给那道唯一的门。
+
+    Args:
+        payloads: `{谓词: [item]}`，item 需已带 `head_kind` / `tail_kind`。
+        settings: LLM 配置（`label_subordination_batch` 用）。
+        use_llm: 陈述通道是否开着 LLM。
+
+    Returns:
+        `(新的 payloads, 统计)`。**不就地改**传进来的 item ——
+        dry-run 与测试会复用同一批 dict。
+    """
+    slots: list[tuple[str, dict]] = [
+        (predicate, item) for predicate, items in payloads.items()
+        for item in items
+    ]
+    statement_idx = [
+        idx for idx, (_predicate, item) in enumerate(slots)
+        if item.get("source") in _STATEMENT_SOURCES
+    ]
+    judged: list[float | None] = [None] * len(slots)
+    if use_llm and statement_idx:
+        relations = [
+            {
+                "start": slots[idx][1].get("head"),
+                "end": slots[idx][1].get("tail"),
+                "start_kind": slots[idx][1].get("head_kind"),
+                "end_kind": slots[idx][1].get("tail_kind"),
+                "predicate": slots[idx][0],
+            }
+            for idx in statement_idx
+        ]
+        got = label_subordination_batch(relations, settings)
+        for pos, idx in enumerate(statement_idx):
+            if pos < len(got):
+                judged[idx] = got[pos]
+
+    stats = {"llm": 0, "default": 0, "none": 0}
+    out: dict[str, list[dict]] = {}
+    for idx, (predicate, item) in enumerate(slots):
+        value = judged[idx]
+        if value is not None:
+            stats["llm"] += 1
+        else:
+            value = DEFAULT_SUBORDINATION_BY_PREDICATE.get(predicate)
+            stats["default" if value is not None else "none"] += 1
+        new_item = {**item}
+        if value is not None:
+            new_item["subordination"] = float(value)
+        out.setdefault(predicate, []).append(new_item)
+    return out, stats
 
 
 #: 缺失的尾实体补一个 Entity 节点（`kind=topic`，`source` 可追溯）
@@ -337,6 +445,7 @@ def main() -> int:
                     resolved[name] = ("Entity", f"ent_{name}")
 
             unresolved = 0
+            payloads: dict[str, list[dict]] = {}
             for predicate, items in by_predicate.items():
                 payload = []
                 for it in items:
@@ -347,16 +456,40 @@ def main() -> int:
                         continue
                     payload.append({**it, "head_kind": hk[0], "head_key": hk[1],
                                     "tail_kind": tk[0], "tail_key": tk[1]})
-                if not payload:
+                if payload:
+                    payloads[predicate] = payload
+            if unresolved:
+                print(f"  ⚠ 未解析 {unresolved} 条（节点缺失）")
+
+            # spec 071 T4：从属矢量。语义由**两端节点类型**决定，所以必须等
+            # `resolve_ends` 之后才能定值（之前不知道 tail 是 Person 还是 Entity）。
+            payloads, sub_stats = apply_subordination(
+                payloads, settings=settings, use_llm=args.use_llm)
+            line = (f"  从属值：LLM 判 {sub_stats['llm']} 条 / "
+                    f"保守默认 {sub_stats['default']} 条")
+            if sub_stats["none"]:
+                line += f" / 无默认 {sub_stats['none']} 条"
+            print(line)
+
+            skipped_edges = 0
+            for predicate, items in payloads.items():
+                # 唯一校验点：越界 / 语义组合未定义 / 双向矛盾 → 剔掉这条边
+                kept, skipped = split_by_subordination(items)
+                for s in skipped:
+                    print(f"  ⚠ 跳过边 {s['head']} -[{predicate}]-> {s['tail']}"
+                          f"：{s['reason']}")
+                skipped_edges += len(skipped)
+                if not kept:
                     continue
                 res = session.run(write_cypher(predicate), namespace=args.namespace,
-                                  items=payload, created_at=now,
+                                  items=kept, created_at=now,
                                   tau=float(settings.EDGE_EVIDENCE_TAU)).single()
                 n = int(res["n"]) if res else 0
                 written += n
-                print(f"  写入 {predicate}: {n} / {len(payload)}")
-            if unresolved:
-                print(f"  ⚠ 未解析 {unresolved} 条（节点缺失）")
+                tail_note = f"，{len(skipped)} 条从属值不合法被跳过" if skipped else ""
+                print(f"  写入 {predicate}: {n} / {len(kept)}{tail_note}")
+            if skipped_edges:
+                print(f"  ⚠ 共 {skipped_edges} 条边因从属值不合法未写")
             print(f"\n共写入 {written} 条边")
             return 0
     finally:

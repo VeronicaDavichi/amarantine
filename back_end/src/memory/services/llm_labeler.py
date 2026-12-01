@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from memory.config import Settings
+from memory.core.subordination import ASYMMETRIC, SEMANTICS, ZERO_MEANS_PEER
 from memory.models.event_card import Action, Entity
 from memory.services.labeler import DEFAULT_TYPE_RULES, FALLBACK_TYPE, LabelResult
 from memory.services.llm import LLMError, chat
@@ -188,6 +189,173 @@ def label_emotions_batch(
             len(items), len(values),
         )
         return [0.0] * len(items)
+    return [max(0.0, min(1.0, v)) for v in values]
+
+
+# ---------------------------------------------------------------- 从属矢量（spec 071）
+
+#: 一次最多判多少条关系（同 `MAX_EMOTION_BATCH`：输出太长会被截断）
+MAX_SUBORDINATION_BATCH = 20
+
+#: 判不出来时的**中性值**。
+#:
+#: **不是 0**：`subordination=0` 是一条断言 —— 对人人/物物/事事，它说
+#: 「这两端平级/并列」；对主宾关系，它说「从属极浅」。失败时必须返回一个
+#: 「我不知道」的值，而不是替用户断言一个层级。0.5 = 中等从属，未知。
+NEUTRAL_SUBORDINATION = 0.5
+
+
+def _semantics_table_text() -> str:
+    """把 `core.subordination.SEMANTICS` 渲染成提示词里的表。
+
+    **从代码里的表生成，不手抄**：手抄一份就会漂 —— 改了
+    `SEMANTICS` 而提示词没改，模型给出的值会与写入侧校验对不上，
+    最后表现为「抽取全被 `check_edge` 拒掉」。
+    """
+    lines: list[str] = []
+    for (start_kind, end_kind), (start_role, end_role) in SEMANTICS.items():
+        notes: list[str] = []
+        if (start_kind, end_kind) in ZERO_MEANS_PEER:
+            notes.append("0 = 平级/并列")
+        if (start_kind, end_kind) in ASYMMETRIC:
+            notes.append("双向可以不同值")
+        tail = f"（{'；'.join(notes)}）" if notes else ""
+        lines.append(
+            f"- {start_kind} → {end_kind}：起始方是{start_role}，"
+            f"结束方是{end_role}{tail}"
+        )
+    return "\n".join(lines)
+
+
+#: 批量判从属深度的提示词。**独立旁路**：不影响 `LabelResult`，
+#: 也不参与 `event_id` / double-run 复核（同 `_EMOTION_SYSTEM`）。
+_SUBORDINATION_SYSTEM = """你是「从属深度」判定器。给定若干条已经抽好的关系，
+判断每一层关系里**起始方比结束方高多少**。
+
+## 先分清两个维度
+
+- **关系强度**（谁维护谁、可不可信）已经判过了，**不要**重复判断
+- 你只回答：这层关系里**谁在上、多深**
+- 0 = 完全平级/并列；1 = 起始方完全主导，结束方完全从属
+
+所以「两个平级同事天天协作」是**强度高、从属 0**；
+「部门经理带一个实习生」是强度一般、但从属可以到 1。
+
+## 语义由两端节点类型决定
+
+{table}
+
+## 规则
+
+- 输出 0–1 的小数，越接近 1 表示起始方越「在上」
+- 人人/物物/事事可以给 0（平辈/协作者/平级/并列）
+- 只判关系本身，不要引入这句话之外的猜测
+- 输出 JSON 数组，长度必须等于输入条数，顺序对应
+- 只输出数组，不要解释
+
+输出格式：[0.7, 0.0, 0.2]"""
+
+
+def label_subordination_batch(
+    relations: list[dict],
+    settings: Any,
+    *,
+    client: Any | None = None,
+    timeout_s: float | None = None,
+) -> list[float]:
+    """一次调用给一批关系判从属深度（0–1，有方向）。
+
+    Args:
+        relations: 每项 `{"start", "end", "start_kind", "end_kind",
+            "predicate"}`；`start_kind` / `end_kind` 是 `Person` /
+            `Entity` / `Event`。
+        settings: LLM 配置；`SUBORDINATION_LABEL_ENABLED=False` 时不调模型。
+        client: 可注入的 httpx 客户端（测试用）。
+        timeout_s: 覆盖默认超时。
+
+    Returns:
+        与 `relations` **等长**的浮点列表。任何失败（LLM 报错、不是 JSON、
+        条数不符）→ 对应位置是 `NEUTRAL_SUBORDINATION`(0.5)，
+        因为 0 是「平级」这一断言，不能当失败默认值。
+        两端类型组合没有定义语义（不在 `SEMANTICS` 里）时**不问模型**，
+        直接给 0.5 —— 那个数的含义本来就无法确定。
+    """
+    items = [dict(r or {}) for r in (relations or [])]
+    if not items:
+        return []
+    out = [NEUTRAL_SUBORDINATION] * len(items)
+    if not getattr(settings, "SUBORDINATION_LABEL_ENABLED", True):
+        return out
+
+    # 只有语义已定义的组合才值得问：未定义的组合模型也只能瞎猜
+    askable: list[tuple[int, dict]] = [
+        (idx, item) for idx, item in enumerate(items)
+        if (str(item.get("start_kind") or ""), str(item.get("end_kind") or ""))
+        in SEMANTICS
+    ]
+    for start in range(0, len(askable), MAX_SUBORDINATION_BATCH):
+        chunk = askable[start:start + MAX_SUBORDINATION_BATCH]
+        for (idx, _item), value in zip(
+            chunk, _ask_subordination_chunk(chunk, settings,
+                                           client=client, timeout_s=timeout_s)
+        ):
+            out[idx] = value
+    return out
+
+
+def _ask_subordination_chunk(
+    chunk: list[tuple[int, dict]],
+    settings: Any,
+    *,
+    client: Any | None = None,
+    timeout_s: float | None = None,
+) -> list[float]:
+    """判一小批（≤ `MAX_SUBORDINATION_BATCH`），失败返回全中性值。"""
+    lines: list[str] = []
+    for n, (_idx, item) in enumerate(chunk, 1):
+        start_kind = str(item.get("start_kind") or "")
+        end_kind = str(item.get("end_kind") or "")
+        start_role, end_role = SEMANTICS[(start_kind, end_kind)]
+        predicate = str(item.get("predicate") or "RELATED").strip()
+        lines.append(
+            f"{n}. {item.get('start') or '?'} -[{predicate}]-> {item.get('end') or '?'}"
+            f"（{start_kind} → {end_kind}：起始方是{start_role}，"
+            f"结束方是{end_role}）"
+        )
+    prompt = (
+        f"判断下面 {len(chunk)} 条关系的从属深度（0–1）：\n"
+        + "\n".join(lines)
+    )
+    try:
+        raw = chat(
+            [{"role": "user", "content": prompt}],
+            settings,
+            # 用 `replace` 而不是 `str.format`：提示词里以后可能写 JSON 例子
+            # （`{"score": 0.7}`），`format` 会把花括号当占位符炸掉。
+            system=_SUBORDINATION_SYSTEM.replace(
+                "{table}", _semantics_table_text()
+            ),
+            # 与情绪打标同一个坑：thinking 也算输出额度，给小了会空返回
+            max_tokens=1200,
+            client=client,
+            timeout_s=timeout_s,
+        )
+    except LLMError as exc:
+        logger.warning("批量判从属失败（按 %.1f 处理）: %s",
+                       NEUTRAL_SUBORDINATION, exc)
+        return [NEUTRAL_SUBORDINATION] * len(chunk)
+    except Exception as exc:  # noqa: BLE001 - 抽取是增强项，不能让引擎失败
+        logger.warning("批量判从属异常（按 %.1f 处理）: %s",
+                       NEUTRAL_SUBORDINATION, type(exc).__name__)
+        return [NEUTRAL_SUBORDINATION] * len(chunk)
+
+    values = _parse_float_array(raw)
+    if len(values) != len(chunk):
+        logger.warning(
+            "批量判从属条数不符（要 %d 得 %d），按 %.1f 处理",
+            len(chunk), len(values), NEUTRAL_SUBORDINATION,
+        )
+        return [NEUTRAL_SUBORDINATION] * len(chunk)
     return [max(0.0, min(1.0, v)) for v in values]
 
 
