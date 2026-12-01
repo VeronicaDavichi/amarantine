@@ -87,6 +87,11 @@ SCHEMA_PROPERTIES: list[dict[str, Any]] = [
     {"name": "pinned", "dataType": ["boolean"]},
     {"name": "pinned_source", "dataType": ["text"]},
     {"name": "user_directive", "dataType": ["text"]},
+    # spec 071 复盘：动作层原先从不落卡，导致「从卡重建图」会永久丢
+    # ACTION 边（实测 1160 条 + 24 个节点）。每个元素是一个 JSON 字符串
+    # （`{verb, patient, primary}`），不拆成三个数组 —— 拆开要靠下标对齐，
+    # 少写一个就静默错位。
+    {"name": "actions", "dataType": ["text[]"]},
     {"name": "recall_count", "dataType": ["int"]},
     {"name": "confirmed_by_use", "dataType": ["int"]},
     # A23：这条卡的标签是按哪版词表打的。历史卡没有这个字段 → 读出时补 v0-legacy
@@ -183,6 +188,48 @@ _BACKFILL_FIELDS = frozenset(
 )
 
 
+
+def _encode_actions(actions: Any) -> list[str]:
+    """`EventCard.actions` → Weaviate 的 `text[]`（每个元素一个 JSON）。
+
+    空/None 返回空列表。
+    """
+    out: list[str] = []
+    for a in (actions or []):
+        try:
+            item = {
+                "verb": str(getattr(a, "verb", "") or ""),
+                "patient": getattr(a, "patient", None),
+                "primary": bool(getattr(a, "primary", False)),
+            }
+        except Exception:  # noqa: BLE001 - 不认识的形状直接跳过
+            continue
+        if item["verb"]:
+            out.append(json.dumps(item, ensure_ascii=False))
+    return out
+
+
+def decode_actions(raw: Any) -> list[dict[str, Any]]:
+    """Weaviate 的 `text[]` → `[{"verb", "patient", "primary"}]`。
+
+    容错：单条坏 JSON 只丢那一条。
+    重建图时用它还原 ACTION 层。
+    """
+    out: list[dict[str, Any]] = []
+    for s in (raw or []):
+        try:
+            got = json.loads(str(s))
+        except (ValueError, TypeError):
+            continue
+        if isinstance(got, dict) and got.get("verb"):
+            out.append({
+                "verb": str(got["verb"]),
+                "patient": got.get("patient"),
+                "primary": bool(got.get("primary", False)),
+            })
+    return out
+
+
 def to_properties(
     card: EventCard,
     *,
@@ -240,6 +287,11 @@ def to_properties(
         props["msg_time"] = _rfc3339(card.msg_time)
     if card.session_id:
         props["session_id"] = card.session_id
+    # spec 071 复盘：动作层原先从不落卡，导致「从卡重建图」会永久丢
+    # ACTION 边（实测 1160 条 + 24 个节点）。
+    _acts = _encode_actions(card.actions)
+    if _acts:
+        props["actions"] = _acts
     props["time_source"] = card.time_source
     if card.review_verdict is not None:
         props["review_verdict"] = card.review_verdict
