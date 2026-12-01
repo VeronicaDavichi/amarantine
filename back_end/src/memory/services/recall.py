@@ -631,6 +631,32 @@ def recall(
 
             return wrapper
 
+        def run_provenance():
+            """溯源查询（spec 071）：回答「谁参与 / 谁受影响 / 谁主导」。
+
+            **为什么它和常规检索不同**：这类问题问的是**结构**，
+            答案在 `INVOLVES` 的主宾格边上，与「问题措辞像不像」无关。
+            问「谁受伤了」时，答案卡里可能一个「受伤」都没有。
+            """
+            from memory.core.provenance import find_provenance
+
+            _names = list(persons) + list(entities)
+            # 诊断：把种子写进 trace（排查「为什么不命中」时最需要这个）
+            nonlocal _prov_seeds
+            _prov_seeds = list(_names)
+            if not _names or not _prov_intent:
+                return []
+            got = find_provenance(
+                _names, namespace, kind=_prov_intent,
+                settings=settings,
+                min_subordination=float(getattr(
+                    settings, "PROVENANCE_MIN_SUBORDINATION", 0.3)),
+                limit=int(getattr(settings, "PROVENANCE_LIMIT", 50)),
+            )
+            if not got.ok:
+                return []
+            return got.event_ids
+
         def run_hierarchy():
             """层级查询（spec 071）：按 `subordination` 走边。
 
@@ -790,6 +816,23 @@ def recall(
         raw_text_on = bool(getattr(settings, "RAW_TEXT_INDEX_ENABLED", False))
         # spec 069 C：语义边扩展通道（可关）。它自己要发 embedding + N 次
         # 向量搜索，所以占一个并发槽。
+        # spec 071：溯源意图识别（谁参与/谁受伤/谁做的）。
+        #
+        # **这类 query 图优先** —— 用户明确要求。问「谁受伤了」时，
+        # 内容相似度完全无效（答案卡里可能没有「受伤」二字）。
+        _prov_intent = ""
+        _prov_seeds: list[str] = []
+        if bool(getattr(settings, "PROVENANCE_ENABLED", True)):
+            try:
+                from memory.core.provenance import detect_provenance
+
+                _det_p = detect_provenance(
+                    query, known_names=list(persons) + list(entities))
+                if _det_p is not None:
+                    _prov_intent = _det_p.kind
+            except Exception as exc:  # noqa: BLE001 - 增强项
+                logger.debug("溯源意图识别失败（忽略）: %s", exc)
+
         # spec 071：层级意图识别。没有触发词就**不建 future** ——
         # 无条件扩展会变成噪声源（069 C 的教训）。
         _hier_dir = ""
@@ -811,7 +854,8 @@ def recall(
             settings, "INTERSECTION_ENABLED", True))
         workers = (3 + (1 if raw_text_on else 0)
                    + (1 if semantic_on else 0)
-                   + (1 if _hier_dir else 0))
+                   + (1 if _hier_dir else 0)
+                   + (1 if _prov_intent else 0))
         pool = ThreadPoolExecutor(max_workers=workers)
         try:
             futures = {
@@ -837,6 +881,12 @@ def recall(
             if _hier_dir:
                 futures["hierarchy"] = pool.submit(
                     _timed("hierarchy", run_hierarchy)
+                )
+            # spec 071：溯源通道。只在识别到溯源意图时注册 ——
+            # 无条件跑会变成噪声源（069 C 的教训）。
+            if _prov_intent:
+                futures["provenance"] = pool.submit(
+                    _timed("provenance", run_provenance)
                 )
             done, not_done = wait(futures.values(), timeout=budget / 1000.0)
 
@@ -938,6 +988,16 @@ def recall(
         hierarchy_trace: dict[str, Any] = {
             "hierarchy_direction": _hier_dir or None,
             "hierarchy_hits": len(hier_ids),
+        }
+
+        # spec 071：溯源通道（谁参与/谁受伤/谁做的）
+        prov_ids = channel_results.get("provenance") or []
+        if prov_ids:
+            channels["provenance"] = list(prov_ids)
+        provenance_trace: dict[str, Any] = {
+            "provenance_intent": _prov_intent or None,
+            "provenance_hits": len(prov_ids),
+            "provenance_seeds": list(_prov_seeds),
         }
 
         # spec 059：收集倒排原始分数，留给「rerank 不可用」时的精排用。
@@ -1083,10 +1143,50 @@ def recall(
         # 传 weights —— 那是对 ADR 的有意偏离，取值必须有实测支撑，
         # 曲线见 config.py 里该字段的注释与 spec 051 的记录。
         _raw_w = float(getattr(settings, "RAW_TEXT_RRF_WEIGHT", 1.0) or 1.0)
+        def _rrf_weights(
+            chans: dict[str, list[str]],
+            raw_w: float,
+            prov: str,
+        ) -> dict[str, float]:
+            """按 query 类型给各通道算 RRF 权重（spec 071）。
+
+            ## 用户方案
+
+            > 常规检索的时候图候选降权，溯源类检索的时候图优先
+
+            ## 实测依据
+
+            句子级 47 条含实体 query：图独有候选 106 条，**0 条正确**
+            （基线 9.9%）—— 常规检索里图是噪声，该降权。
+
+            溯源类（谁参与/谁受伤/谁做的）答案在 `INVOLVES` 主宾格边上，
+            与内容相似无关 —— 该升权，并让 `provenance` 通道主导。
+            """
+            w: dict[str, float] = {}
+            if "raw_text" in chans and raw_w != 1.0:
+                w["raw_text"] = raw_w
+
+            if prov:
+                # 溯源：图与主宾格通道主导，内容通道退居次位
+                w["graph"] = float(getattr(
+                    settings, "PROVENANCE_GRAPH_WEIGHT", 2.5))
+                w["provenance"] = float(getattr(
+                    settings, "PROVENANCE_CHANNEL_WEIGHT", 3.0))
+                # 溯源问的是结构，内容相似的价值有限 —— 略降但不归零
+                for c in ("vector", "bm25", "raw_text"):
+                    if c in chans:
+                        w.setdefault(c, 1.0)
+                        w[c] *= 0.6
+            else:
+                # 常规：图降权（实测独有候选 0% 准确）
+                if "graph" in chans:
+                    w["graph"] = float(getattr(
+                        settings, "NORMAL_GRAPH_WEIGHT", 0.5))
+            return w
+
         ranked = (
-            rrf_fuse(channels, weights={"raw_text": _raw_w})
-            if "raw_text" in channels and _raw_w != 1.0
-            else rrf_fuse(channels)
+            rrf_fuse(channels, weights=_rrf_weights(
+                channels, _raw_w, _prov_intent))
         )
         # 元数据索引：vector / bm25 / raw_text 都带回完整属性，图通道只给 id
         # 用 kept_* —— 被闸门丢掉的不该再提供元数据（否则图通道会把它救回来）
@@ -1346,6 +1446,8 @@ def recall(
                     **intersection_trace,
                     # spec 071：层级通道的可解释性
                     **hierarchy_trace,
+                    # spec 071：溯源通道的可解释性
+                    **provenance_trace,
                     # spec 059：倒排精排有没有真的起作用 —— 看 inverted_covered
                     # （多少候选带 BM25 分）。为 0 说明倒排在这一查里没话语权。
                     **_inv_trace,

@@ -165,6 +165,25 @@ class Settings(BaseSettings):
     #: 否则它不出现在 config-reference、也不受 .env 控制，等于隐形开关。
     SUBORDINATION_LABEL_ENABLED: bool = True
 
+    # ---------- 溯源检索（spec 071）----------
+    #
+    # 用户方案：「常规检索图候选降权，溯源类检索图优先」。
+    #
+    # 依据：句子级 47 条含实体 query，图独有候选 106 条 **0 条正确**
+    # （基线 9.9%）。所以常规检索里图是噪声；而溯源类（谁参与/谁受伤/
+    # 谁做的）答案在 `INVOLVES` 主宾格边上，与内容相似无关。
+    PROVENANCE_ENABLED: bool = True
+    #: 常规检索里图的 RRF 权重。<1 表示降权 —— 实测它是噪声。
+    NORMAL_GRAPH_WEIGHT: float = 0.5
+    #: 溯源检索里图的 RRF 权重
+    PROVENANCE_GRAPH_WEIGHT: float = 2.5
+    #: 溯源通道（主宾格）的 RRF 权重 —— 它是这类查询的主力
+    PROVENANCE_CHANNEL_WEIGHT: float = 3.0
+    #: 低于此从属值不算「主导/受影响」
+    PROVENANCE_MIN_SUBORDINATION: float = 0.3
+    #: 溯源最多返回几条
+    PROVENANCE_LIMIT: int = 50
+
     # ---------- 层级查询（spec 071）----------
     #
     # 按边上的 subordination（从属矢量）走一层，找「只涉及锚点、

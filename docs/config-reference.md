@@ -1,6 +1,6 @@
 # 配置项参考
 
-由 `harness/gen_config_doc.py` 从 `back_end/config.py` 自动生成，共 **128** 项。
+由 `harness/gen_config_doc.py` 从 `back_end/config.py` 自动生成，共 **134** 项。
 
 > **注释为空的项表示源码里没写说明** —— 不是这里漏了。
 > 修改任何一项前先读对应 spec；标「不要改」的项改动会破坏数据一致性。
@@ -125,7 +125,7 @@
 |---|---|---|
 | `CONTEXT_TOKEN_BUDGET` | `3000` |  |
 
-## 其他（78 项）
+## 其他（84 项）
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
@@ -176,7 +176,13 @@
 | `LOG_FILE` | `'logs/memory.log'` |  |
 | `LOG_FORMAT` | `'text'` | 日志格式：text（默认，人读）或 json（一行一对象，便于采集） |
 | `LOG_LEVEL` | `'INFO'` |  |
+| `NORMAL_GRAPH_WEIGHT` | `0.5` | : 常规检索里图的 RRF 权重。<1 表示降权 —— 实测它是噪声。 |
 | `PROTECT_IMPORTANCE_REVIEW` | `0.7` |  |
+| `PROVENANCE_CHANNEL_WEIGHT` | `3.0` | : 溯源通道（主宾格）的 RRF 权重 —— 它是这类查询的主力 |
+| `PROVENANCE_ENABLED` | `True` | ---------- 溯源检索（spec 071）----------；；用户方案：「常规检索图候选降权，溯源类检索图优先」。；；依据：句子级 47 条含实体 query，图独有候选 106 条 **0 条正确**；（基线 9.9%）。所以常规检索里图是噪声；而溯源类（谁参与/谁受伤/；谁做的）答案在 `INVOLVES` 主宾格边上，与内容相似无关。 |
+| `PROVENANCE_GRAPH_WEIGHT` | `2.5` | : 溯源检索里图的 RRF 权重 |
+| `PROVENANCE_LIMIT` | `50` | : 溯源最多返回几条 |
+| `PROVENANCE_MIN_SUBORDINATION` | `0.3` | : 低于此从属值不算「主导/受影响」 |
 | `QQ_MCP_PASSPHRASE` | `Field(default='')` |  |
 | `QQ_MCP_PASSPHRASE_FILE` | `Field(default='')` | qq-mcp 的口令文件（内容是数据库口令）。；也可以直接给 QQ_MCP_PASSPHRASE（明文进 .env，安全性差一些）。 |
 | `QQ_MCP_PKG` | `Field(default='')` | MCP 实现包（`dist/index.js` 所在目录）。默认空 = 脚本报错提示配置。；想换实现（例如 im-mcp）就指到那个包的目录。 |
