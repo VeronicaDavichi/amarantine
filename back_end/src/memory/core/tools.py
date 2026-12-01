@@ -38,6 +38,17 @@ TOOLS: dict[str, dict[str, Any]] = {
                     "description": "检索意图，用关键词组合而非整句问话",
                     "minLength": 1,
                 },
+                "need_detail": {
+                    "type": "boolean",
+                    "description": (
+                        "要不要原文细节。**默认 false = 只查图** —— "
+                        "图的广度与关系足够应对日常聊天，返回的是摘要。"
+                        "只有需要「他原话怎么说的」「具体细节」「完整经过」时"
+                        "才传 true：这时会额外跑向量/原文检索，并把原文带进材料。"
+                        "这是**你的判断**，不要因为 query 里出现某些词就猜。"
+                    ),
+                    "default": False,
+                },
                 "token_budget": {
                     "type": "integer",
                     "description": "返回材料的 token 预算，缺省取服务端配置",

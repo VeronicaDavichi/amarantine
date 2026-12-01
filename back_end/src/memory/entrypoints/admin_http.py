@@ -540,6 +540,12 @@ class AdminRecallRequest(BaseModel):
     query: str
     namespace: str | None = None
     budget_ms: int | None = None
+    #: 要不要细节（spec 075）。
+    #:
+    #: **默认 False = 只查图**（用户：「recall 默认状态就是只查图」）。
+    #: 需要原文细节时由调用方显式传 true —— 这是**入参**，
+    #: 不靠 query 关键词猜。
+    need_detail: bool = False
 
 
 class AdminRecallResponse(BaseModel):
@@ -2320,6 +2326,7 @@ def create_app(
                 settings=cfg,
                 trace_store=trace_store,
                 budget_ms=body.budget_ms,
+                need_detail=body.need_detail,
             )
         except RecallUnavailableError as exc:
             raise HTTPException(

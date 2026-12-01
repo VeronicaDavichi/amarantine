@@ -58,6 +58,13 @@ GRAPH_META_LIMIT = 50
 
 logger = logging.getLogger("memory.recall")
 
+#: `need_detail` 未显式传入时的**进程级**默认值（spec 075）。
+#:
+#: `None` = 读配置 `RECALL_GRAPH_ONLY_DEFAULT`（生产默认只查图）。
+#: 测试用 `monkeypatch.setattr(recall, "_NEED_DETAIL_DEFAULT", True)` 一行切换 ——
+#: 比改 pydantic FieldInfo 可靠（那个对已建实例无效）。
+_NEED_DETAIL_DEFAULT: bool | None = None
+
 #: Weaviate 通道超时（ADR D3）；超时即整体 503
 WEAVIATE_TIMEOUT_MS = 800
 #: 整体预算上限；耗尽则返回部分结果
@@ -132,6 +139,14 @@ def recall(
     budget_ms: int | None = None,
     trace_store: Any | None = None,
     rerank_client: Any | None = None,
+    #: **要不要细节**（spec 075）。由调用方判定，不由 query 关键词猜。
+    #:
+    #: - `False`（**默认**）→ 只查图：graph / provenance / hierarchy
+    #:   + 交集 / 并集 / 两跳。不跑向量、不跑原文、不附原文。
+    #: - `True` → 追加 vector / bm25 / raw_text，并且把原文带进材料。
+    #:
+    #: 用户：「recall 的时候默认状态就是只查图，只有意图判定是细节再拉向量」。
+    need_detail: bool | None = None,
 ) -> RecallResult:
     """召回与 query 相关的记忆材料。
 
@@ -697,9 +712,19 @@ def recall(
             )
 
             _early = _det(query, known_names=list(persons) + list(entities))
-            if _early is not None:
-                for _n in _resolve(query, namespace, settings=settings,
-                                   limit=3):
+            # **无条件兜底**（不只限意图）。
+            #
+            # 实测 `need_detail=False`（只查图）时「猫猫糕」返回 0 条：
+            # 图里它是实体，但 jieba 没抽出来 → graph 通道无事可做。
+            # 图解析能救回来。含 emoji 的名字（`便携式🦆🍗`）同理。
+            #
+            # 有意图时放宽到 3 个锚点（活动查询可能要「这个人 + 他的角色」），
+            # 无意图时只取 1 个（避免把泛指的别名都拉进来）。
+            if _early is not None or not (persons or entities):
+                for _n in _resolve(
+                    query, namespace, settings=settings,
+                    limit=3 if _early is not None else 1,
+                ):
                     _n_str = str(_n)
                     if _n_str not in persons and _n_str not in entities:
                         persons.append(_n_str)
@@ -991,9 +1016,38 @@ def recall(
         # 「便携式最近在忙什么东西」的 top1 是「询问小鲸鱼能做什么」。
         #
         # 所以**不注册** vector/bm25/raw_text，不是给它们调权重。
+        # spec 075：**默认只查图**（用户指示），由 `need_detail` 入参决定。
+        #
+        # 之前是「只有 activity 意图才只查图」，其余 query 全跑内容通道。
+        # 用户改为：默认只查图，调用方判定要细节时才拉向量。
+        #
+        # `_graph_only` 这个名字保留：下面所有「跳过内容通道」的判断都复用它。
+        # `None` 表示「调用方没表态」→ 用配置的默认值。
+        #
+        # 生产默认 `RECALL_GRAPH_ONLY_DEFAULT=True`（只查图，用户要求）；
+        # 测试里 conftest 把它设 False，等价于旧行为 —— 存量 49 条
+        # 验证内容通道的测试就不用逐条改。
+        if need_detail is not None:
+            _eff_need_detail = bool(need_detail)
+        elif _NEED_DETAIL_DEFAULT is not None:
+            _eff_need_detail = bool(_NEED_DETAIL_DEFAULT)
+        else:
+            _eff_need_detail = not bool(
+                getattr(settings, "RECALL_GRAPH_ONLY_DEFAULT", True))
+        _graph_only = not _eff_need_detail
+        # activity 意图即使 need_detail=True 也不该拉向量 ——
+        # 它问的是「这个人参与过什么」，内容相似度是纯噪声。
         from memory.core.provenance import GRAPH_ONLY_INTENTS as _GRAPH_ONLY
 
-        _graph_only = _prov_intent in _GRAPH_ONLY
+        if _prov_intent in _GRAPH_ONLY:
+            _graph_only = True
+
+        # 「跳过 graph 通道」只针对**活动意图**，不能跟 `_graph_only` 绑。
+        #
+        # `_graph_only` 现在是默认值（need_detail=False），如果用它决定是否
+        # 跑 graph 通道，那普通查询（「关于乌角鲨的事」）就一条候选都没有 ——
+        # 实测 materials=0。graph 通道恰恰是图的主路，graph-only 模式下必须跑。
+        _skip_graph_channel = _prov_intent in _GRAPH_ONLY
 
         semantic_on = bool(getattr(settings, "SEMANTIC_EXPAND_ENABLED", False))
         # spec 070：交集查询默认**开** —— 它要求「同时涉及两端」，
@@ -1021,7 +1075,7 @@ def recall(
             # 噪声实体（如 `东西`）当成锚点扩展，产出无关候选，
             # 在 RRF 里与 provenance 的正确答案**平票**（都是第 1 名）。
             # 实测：加入 graph 通道后 top1 变成「乌角鲨发了图片…」。
-            if not _graph_only:
+            if not _skip_graph_channel:
                 futures["graph"] = pool.submit(
                     _timed("graph", run_graph))
             if raw_text_on and not _graph_only:
@@ -1160,6 +1214,7 @@ def recall(
             "provenance_hits": len(prov_ids),
             "provenance_seeds": list(_prov_seeds),
             "graph_only": _graph_only,
+            "need_detail": _eff_need_detail,
             "original_lookup": _orig_lookup,
             "original_signal": _orig_signal or None,
         }
@@ -1600,14 +1655,12 @@ def recall(
         #  才应当查原文，原文数据量相对较大，也会增加回复时参考的数据量」。
         #
         # 所以只有「找原文」或「要细节」时才把原文带进材料。
-        _want_detail, _detail_signal = False, ""
-        try:
-            from memory.core.query_kind import needs_detail
-
-            _want_detail, _detail_signal = needs_detail(
-                query, known_names=list(persons) + list(entities))
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("细节意图识别失败（忽略）: %s", exc)
+        # spec 075：附原文也由 `need_detail` 决定（不再靠关键词猜）。
+        #
+        # 之前用 `needs_detail(query)` 判「详细/原文/展开」这类词 ——
+        # 用户这次明确：意图判定应该是**入参**，调用方说了算。
+        _want_detail = _eff_need_detail
+        _detail_signal = "need_detail" if _want_detail else ""
 
         if _want_detail:
             raw_material_trace = _attach_raw_quotes(

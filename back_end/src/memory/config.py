@@ -165,6 +165,19 @@ class Settings(BaseSettings):
     #: 否则它不出现在 config-reference、也不受 .env 控制，等于隐形开关。
     SUBORDINATION_LABEL_ENABLED: bool = True
 
+    # ---------- 检索默认模式（spec 075）----------
+    #
+    # 用户：「recall 的时候默认状态就是只查图，只有意图判定（这个意图判定
+    # 我希望成为 recall 的入参 bool）是细节再拉向量」。
+    #
+    # `True`（默认）= 只查图：graph / provenance / hierarchy + 交集/并集/两跳。
+    #                 不跑向量、不跑原文、不附原文。
+    # `False` = 旧行为（内容通道全跑）。
+    #
+    # 调用方仍可用 `recall(..., need_detail=True/False)` 显式覆盖。
+    # 测试里 conftest 把它设成 False，存量内容通道测试零改动。
+    RECALL_GRAPH_ONLY_DEFAULT: bool = True
+
     # ---------- 泛词（spec 073）----------
     #
     # 用户定义：「泛词不清理，它是事件的某个不确定属性，但是不从它出发

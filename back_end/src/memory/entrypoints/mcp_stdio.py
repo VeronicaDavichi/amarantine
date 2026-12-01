@@ -82,11 +82,16 @@ def _tool_recall(settings: Settings, args: dict[str, Any]) -> dict[str, Any]:
         log.warning("引用凭据存储不可用，本次召回不带 trace_id: %s", exc)
         trace_store = None
 
+    # spec 075：`need_detail` 是**入参**（用户要求），默认 False = 只查图。
+    # 由调用方（agent）判定「这次要不要原文细节」，不由关键词猜。
+    need_detail = bool(args.get("need_detail", False))
+
     result = recall(
         query,
         namespace=namespace,
         settings=settings,
         trace_store=trace_store,
+        need_detail=need_detail,
     )
     return result.to_payload()
 

@@ -91,3 +91,26 @@ def _disable_emotion_llm(monkeypatch):
     except Exception:  # noqa: BLE001 - 模块没装也不该让收集失败
         pass
     yield
+
+@pytest.fixture(autouse=True)
+def _recall_defaults_to_content(monkeypatch):
+    """测试里 recall 默认跑内容通道（spec 075 之前的行为）。
+
+    spec 075 把生产默认改成「只查图」（用户：「recall 的默认状态就是只查图」），
+    而存量测试验证的是 vector/bm25/rerank/原文这些内容通道 ——
+    不设这个开关，49 条测试会全红。
+
+    **显式传 `need_detail` 的测试不受影响**（显式优先于默认值）。
+    要验证「只查图」的测试请写 `recall(..., need_detail=False)`。
+
+    实现注意：pydantic v2 的字段默认值在 `model_fields[...].default`，
+    `setattr(Settings, "FIELD", False)` 对已有实例无效，必须改 FieldInfo。
+    """
+    try:
+        from memory.services import recall as _recall_mod
+
+        # 改**模块级开关**（不是 pydantic FieldInfo —— 那个对已建实例无效）
+        monkeypatch.setattr(_recall_mod, "_NEED_DETAIL_DEFAULT", True)
+    except Exception:  # noqa: BLE001 - 模块没装也不该让收集失败
+        pass
+    yield
