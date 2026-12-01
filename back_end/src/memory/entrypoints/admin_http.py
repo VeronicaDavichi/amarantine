@@ -39,6 +39,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from memory.config import Settings, load_settings
+from memory.core.guards import GuardError
+from memory.services.commit import CommitError, run_commit
+from memory.services.embedding import EmbeddingError
 from memory.services.forget_scan import scan
 from memory.services.vocab_version import VocabRegistry, effective_vocab
 from memory.core.forget_policy import (
@@ -722,6 +725,67 @@ class IngestJobResponse(BaseModel):
     error: str | None = None
     created_at: str
     updated_at: str
+
+
+# ---- commit 通道（spec 068：让外接 LLM 一次说清「这段该记什么」）----
+
+
+class CommitTurn(BaseModel):
+    """一条上下文消息。
+
+    `speaker` 空着也行 —— 服务会从前缀解析（`鱼鱼子：今天好累` → `鱼鱼子`）。
+    有这个字段是因为**显式给比猜靠谱**：客户端已经知道谁说的，就别让系统猜。
+    """
+
+    #: 说话人。空则从前缀解析（正则 `^([^：:\n]{1,30})[：:]`）。
+    speaker: str = ""
+    text: str
+    ts: str | None = None
+    model_config = ConfigDict(extra="ignore")
+
+
+class CommitEvent(BaseModel):
+    """一张卡：LLM 已经切好的边界 + 它自己的记忆决策。
+
+    系统**不再切分、不再抽实体**（jieba 只用来复核/兜底），因为这些判断
+    LLM 在读上下文时已经做完了。
+    """
+
+    summary: str
+    #: 1-based，指向请求里的 `context` 序号（**不是** 0-based）
+    source_indices: list[int]
+    #: `[{"name": "鱼鱼子", "kind": "person"}]`；kind=person 的进 `nr`
+    entities: list[dict] = []
+    #: `{"鱼鱼子": 0.9}` —— 逐名字写进关注度表（decided_by="llm"）
+    attention: dict[str, float] = {}
+    emotion_intensity: float = 0.0
+    #: 目前**只接收、不落库**：`remember_event` 没有这两个参数，
+    #: 硬塞会把它变成「又一个自己判断的入口」。见 spec 068 Notes。
+    conclusion: str | None = None
+    unresolved: list[str] = []
+
+
+class CommitRequest(BaseModel):
+    namespace: str | None = None
+    source: str = "chat"
+    session_id: str | None = None
+    #: 让 LLM 决定「该记了」的那条消息。**只用于留痕**：它会写进日志，
+    #: 但不落原文 —— `quote_ids` 必须与 `context` 等长，把 trigger 塞进去
+    #: 会让调用方对不上号。要记它就把 `context` 里也带上。
+    trigger: CommitTurn | None = None
+    context: list[CommitTurn]
+    events: list[CommitEvent]
+
+
+class CommitResponse(BaseModel):
+    #: 写入/命中的原文 id，与 `context` 等长、同序
+    quote_ids: list[str]
+    event_ids: list[str]
+    #: 每张卡这次是不是**新建**的（False = 幂等命中）
+    created: list[bool]
+    #: 统计：实体名来自哪 —— `speaker`（说话人）/ `explicit`（entities 给的）
+    #: / `added`（这次真正新灌进 jieba 的个数）
+    entities_used: dict[str, int] = {}
 
 
 class EventListItem(BaseModel):
@@ -2583,6 +2647,94 @@ def create_app(
             text=final_text,
             images=img_results,
             note="原文已落；要建卡请把这条喂给 /admin/ingest",
+        )
+
+    @app.post(
+        "/admin/memory/commit",
+        response_model=CommitResponse,
+        dependencies=[Depends(require_token)],
+    )
+    def admin_memory_commit(body: CommitRequest) -> CommitResponse:
+        """提交「一轮对话 + 我对这一轮的记忆决策」（spec 068）。
+
+        ## 为什么不是再来一次 `/admin/ingest`
+
+        `ingest` 收到的是一批**原始消息**，切分交给系统（`llm_split` 二分）。
+        而外接的聊天 LLM 每一轮都在读完整上下文 —— 它已经知道这段讲了
+        几件事、各是谁、该挂哪句话。再让系统切一次，既重复劳动又切不准。
+
+        这个入口的语义是：**「我刚理解了一轮对话，这是我的记忆决策」**。
+
+        ## 系统只做三件事
+
+        1. 写原文（`RawQuoteStore.put`，同一条消息永远同 `quote_id`）
+        2. 建卡（`source_indices` 精确挂原文，不整批挂）
+        3. 写图（`remember_event` 内部完成）
+
+        **不切分、不额外调 LLM。** jieba 只用来复核 LLM 给的名字
+        （先把它们灌进词典，免得 `鱼鱼子` 被切成 `鱼` + `鱼子`）。
+
+        ## 幂等
+
+        同一份请求重发两次 → `quote_ids` / `event_ids` 完全一致，
+        `created` 第二次全为 False。依据是 spec 067 的锚定：卡的 id 由
+        原文决定，不由摘要措辞决定。
+
+        ## 返回
+
+        `quote_ids` 与 `context` **等长同序**，`event_ids[i]` 对应
+        `events[i]`。`created[i]=False` 表示那张卡已存在（本次只做了补写）。
+        """
+        if not body.context:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="context 不能为空（commit 通道要把原文一起带上）",
+            )
+
+        ns = _namespace(body.namespace)
+        if body.trigger is not None:
+            # 只留痕：这条消息「为什么现在记」是决策依据，值得在日志里能查。
+            logger.info(
+                "commit 触发 | ns=%s | speaker=%r | %s",
+                ns,
+                body.trigger.speaker,
+                (body.trigger.text or "")[:40],
+            )
+
+        try:
+            outcome = run_commit(
+                namespace=ns,
+                settings=cfg,
+                source=body.source,
+                session_id=body.session_id,
+                context=[t.model_dump() for t in body.context],
+                events=[e.model_dump() for e in body.events],
+            )
+        except CommitError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+            ) from exc
+        except GuardError as exc:
+            # 单条摘要不合法：是调用方的参数问题，不是服务挂了
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+            ) from exc
+        except EmbeddingError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"embedding 服务不可用: {exc}",
+            ) from exc
+        except WeaviateStoreError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"索引层不可用: {exc}",
+            ) from exc
+
+        return CommitResponse(
+            quote_ids=outcome.quote_ids,
+            event_ids=outcome.event_ids,
+            created=outcome.created,
+            entities_used=outcome.entities_used,
         )
 
     @app.post(

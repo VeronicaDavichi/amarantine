@@ -158,6 +158,12 @@ def remember_event(
     emotion_intensity: float = 0.0,
     context: str | None = None,
     raw_quote_ids: list[str] | None = None,
+    #: 自定义锚点（spec 068 commit 通道）。缺省 = `raw_quote_ids[0]`。
+    #:
+    #: **默认行为完全不变** —— 只有 commit 通道会传：它可能在一批原文里
+    #: 认出几件事，而 `raw_quote_ids[0]` 相同就会算成同一个 `event_id`，
+    #: 后一件被当成「重复上报」静默丢掉。锚点只进哈希，不出现在卡上。
+    anchor: str | None = None,
     #: 对 summary 里那些实体的关注度 0–1（spec 053 补充）。
     #:
     #: **只写关注度表，不改这条卡的摘要** —— 拿到的是已切好的 summary，
@@ -188,6 +194,7 @@ def remember_event(
         context: 当前对话话题（如 ``"A股"``）。给了才在图上建 Context 边。
         raw_quote_ids: 这条摘要出自哪些原始消息（`ingest` 传入）。
             **不进 `event_id` 哈希**，所以同一摘要重复导入仍幂等。
+        anchor: 显式指定的锚点；缺省用 `raw_quote_ids[0]`（spec 068）。
         settings: 配置。
         store: 可注入的 Weaviate 封装（测试用）。
         counter: 可注入的护栏计数器（测试用）。
@@ -282,7 +289,9 @@ def remember_event(
     # 6) 内容哈希主键（namespace 参与，防跨域撞 id）
     # spec 067：有原文时锚定首条 quote_id，让 summary 变成可更新字段。
     # 没有原文（纯 memory_remember）时退回内容哈希，行为不变。
-    _anchor = (raw_quote_ids[0] if raw_quote_ids else None)
+    # spec 068：调用方可以显式指定锚点（commit 通道要把「同一批原文里的
+    # 几件事」分成几张卡）。**不传时逐字等价于 `raw_quote_ids[0]`**。
+    _anchor = anchor or (raw_quote_ids[0] if raw_quote_ids else None)
     event_id = make_event_id(
         namespace=namespace,
         anchor=_anchor,

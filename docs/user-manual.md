@@ -3069,7 +3069,8 @@ EMOTION_LABEL_ENABLED=true   # 关掉则 importance 退回全 0.5（改造前行
 {"summary": "小张说他下周交接，因为要换工作", "attention": 0.9}
 ```
 
-`memory_remember` / `/admin/ingest` / `/admin/realtime` 都收这个参数。
+`memory_remember` / `/admin/ingest` / `/admin/realtime` 都收这个参数
+（`/admin/memory/commit` 收的是逐名字的字典，见「commit 通道」一节）。
 
 **粒度区别（重要）**：
 
@@ -3078,6 +3079,7 @@ EMOTION_LABEL_ENABLED=true   # 关掉则 importance 退回全 0.5（改造前行
 | `memory_remember(attention=)` | ❌ summary 是调用方给的，已成型 | ✅ 记下来，影响之后 |
 | `/admin/ingest(attention=)` | ✅ 在切分**之前**拿到 | ✅ |
 | `/admin/realtime(attention=)` | ❌ 文本已定 | ✅ |
+| `/admin/memory/commit(attention=)` | ❌ 摘要由 LLM 定 | ✅（逐名字，`decided_by="llm"`）|
 
 所以「想让这一批记得细」要用 `/admin/ingest` 带 `attention`；
 「想表达我长期关注这个人」用 `memory_remember` 或 MCP 工具即可。
@@ -3382,6 +3384,89 @@ curl -s http://127.0.0.1:8765/health | python3 -m json.tool | grep raw_text
 
 分档看更清楚：摘要**写了**这件事的 4 条，hit@5 = **1.00**（检索器本来就很好）；
 摘要**没写**的 56 条从 0.37 提到 **0.518** —— 提升全来自补上这条通道。
+
+## commit 通道：让 LLM 一次说清（spec 068）
+
+三个写入入口，语义不一样，别选错：
+
+| 你想做什么 | 用哪个 | 系统替你做多少 |
+|---|---|---|
+| 倒一批历史聊天记录 | `POST /admin/ingest` | 全部：攒窗口、二分切分、抽实体、猜原文归属 |
+| 实时收一条消息（图片、语音转写） | `POST /admin/realtime` | 只落原文，不建卡 |
+| **在线陪聊，每轮提交记忆决策** | `POST /admin/memory/commit` | **只落库**：不切分、不抽取、不调 LLM |
+
+**为什么需要第三个**：`ingest` 的设计前提是「系统比调用方更懂怎么切」。
+但外接的聊天 LLM 每一轮都在读完整上下文（否则它没法回应），它**已经知道**
+这段讲了 3 件事、各是谁、挂了哪句话。再让系统切一次，既重复劳动又切不准
+（同输入两次切分结果不同，丢过整段；一窗 14 张卡里 90% 的原话与摘要零交集）。
+
+`commit` 的语义是：
+
+> 我刚理解了一轮对话，这是我的记忆决策。
+
+```bash
+TOKEN=$(grep '^ADMIN_TOKEN=' back_end/.env | cut -d= -f2)
+curl -s -X POST http://127.0.0.1:8765/admin/memory/commit \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{
+    "session_id": "g_123",
+    "trigger":  {"speaker": "鱼鱼子", "text": "老板又说要加班"},
+    "context": [
+      {"speaker": "鱼鱼子", "text": "今天好累", "ts": "2026-11-30T21:00:00+08:00"},
+      {"speaker": "鱼鱼子", "text": "老板又说要加班，明天还得早起", "ts": "2026-11-30T21:02:00+08:00"}
+    ],
+    "events": [
+      {"summary": "鱼鱼子今天很累",     "source_indices": [1],
+       "entities": [{"name": "鱼鱼子", "kind": "person"}],
+       "attention": {"鱼鱼子": 0.9}},
+      {"summary": "老板要求鱼鱼子加班", "source_indices": [2],
+       "entities": [{"name": "老板", "kind": "person"}]},
+      {"summary": "鱼鱼子明天要早起",   "source_indices": [1, 2]}
+    ]
+  }'
+```
+
+返回：
+
+```json
+{
+  "quote_ids": ["msg_03677424ed8295c1", "msg_3c9413a7dee25c09"],
+  "event_ids": ["evt_46f6…", "evt_b93e…", "evt_f571…"],
+  "created":   [true, true, true],
+  "entities_used": {"speaker": 1, "explicit": 2, "added": 2}
+}
+```
+
+要点：
+
+| 字段 | 意思 |
+|---|---|
+| `context` | 这一轮读到的消息，**顺序就是 `source_indices` 的 1-based 序号** |
+| `source_indices` | 这张卡挂哪几句原话。越界/填不出 → 回退整批（宁可多挂，不丢溯源）|
+| `entities` | LLM 认出来的名字。`kind="person"` 标人名，其余标专名 —— 灌进分词词典，`鱼鱼子` 才不会被切成 `鱼`+`鱼子` |
+| `attention` | 逐名字的关注度 0–1，写进关注度表（`decided_by="llm"`，人能一眼看出是 LLM 转达的并推翻）|
+| `trigger` | 让 LLM 决定「该记了」的那条消息。**只留痕**（写日志），不落原文 —— 要记它就把 `context` 里也带上 |
+| `conclusion` / `unresolved` | 现在只接收、不落库（`remember_event` 还没有这两个参数）|
+
+**幂等**：`quote_ids` 由原文内容哈希、`event_ids` 由原文锚点哈希（spec 067），
+都是纯函数。同一份请求发两次 → 两组 id 完全一样，`created` 第二次全是
+`false`，库里不会多出卡。重试不用先查「我上次发成功了吗」。
+
+**返回码**：整批参数不合法（空 `context`、空摘要、`attention` 越界）→ 400，
+而且**一条都不写**（原文是只增不删的事实层，宁可整批失败也不留半批）；
+embedding / Weaviate 不可用 → 503（等会儿重试）。
+
+**它不做什么**：不切分、不额外调 LLM、不改 `recall` 的检索、不动 `entity_id`
+和图的写入。`ingest` 与 `commit` 可以同时用：历史用 `ingest` 补，日常用
+`commit` 提交。
+
+**自己验一遍**（临时 namespace `verify068`，跑完自动清理）：
+
+```bash
+cd back_end && .venv-linux/bin/python3 ../harness/verify_068_commit.py
+# 2 条 context / 3 件事 → 3 张卡，各挂 1/1/2 条原文；第二次提交全 created=false
+```
+
 
 ## 删掉导入的聊天记录（清理某个域）
 
