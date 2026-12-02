@@ -232,6 +232,11 @@ MERGE (e:Event {namespace: $namespace, event_id: $event_id})
 SET e.summary     = $summary,
     e.date_start  = $date_start,
     e.date_end    = $date_end,
+    // spec 073：秒精度时间区间。**必须在这里 SET** ——
+    // Cypher 对不认识的参数静默忽略，只往 params 里塞是不会落库的
+    // （踩过：params 里加了 time_start，SET 里没写，结果 1793 张新卡全是 null）。
+    e.time_start  = $time_start,
+    e.time_end    = $time_end,
     e.types       = $types,
     e.importance  = $importance,
     e.pinned      = $pinned,

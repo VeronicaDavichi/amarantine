@@ -254,20 +254,75 @@ def subjects_with_attention(
         if min_attention is not None
         else getattr(settings, "SATELLITE_MIN_ATTENTION", 0.0)
     )
+    # **别名感知**（spec 077）：同一实体有多个称呼时，组里任一名字的
+    # attention 都算它的。
+    #
+    # 实测：attention 表里是 `鱼鱼子`(0.9)，而卡片的 entity_names 是
+    # `🐟`（28 张）—— 精确匹配查不到，延伸节点永远建不出来。
+    # 这不是「bot 不是实体」（独立运行的 bot 就是实体），是名字没对上。
+    try:
+        from memory.core.attention_alias import build_groups
+
+        extra = parse_alias_pairs(
+            getattr(settings, "ATTENTION_ALIAS_PAIRS", ()) or ())
+        groups = build_groups(namespace, settings=settings,
+                              extra_pairs=extra)
+    except Exception as exc:  # noqa: BLE001 - 别名失败不影响主流程
+        logger.debug("读别名组失败（按精确名匹配）: %s", exc)
+        groups = {}
+
     out: list[tuple[str, float]] = []
     try:
         store = AttentionStore(db_path_for(settings))
         for name in pool:
-            got = store.get(namespace, name)
-            if got is None:
+            # 该名字所属的等价组（没组就只查自己）
+            members = groups.get(name) or [name]
+            best: float | None = None
+            for candidate in members:
+                got = store.get(namespace, candidate)
+                if got is None:
+                    continue
+                att = float(got.attention)
+                if best is None or att > best:
+                    best = att
+            if best is None:
                 continue
-            att = float(got.attention)
-            if att >= threshold:
-                out.append((name, att))
+            if best >= threshold:
+                # 用**卡片里的名字**返回（下游要拿它去连主体），
+                # 但 attention 值取组内最大值。
+                out.append((name, best))
     except Exception as exc:  # noqa: BLE001 - 表不可用是增强项缺失
         logger.debug("读 attention 失败（忽略延伸节点）: %s", exc)
         return []
     return out
+
+
+#: 把配置里的 `"a=b,c"` 解析成 `[("a","b"), ("a","c")]`
+def parse_alias_pairs(raw: Any) -> list[tuple[str, str]]:
+    """解析显式等价组配置。
+
+    格式（列表元素是字符串）：
+
+        ["🐟=鱼鱼子,鱼鱼子sleepy", "小明=小明同学,小明明"]
+
+    `=` 左边是规范名，右边是它的其它称呼（逗号分隔）。
+    也可用中文逗号。左右顺序无所谓（等价关系是无向的）。
+    """
+    pairs: list[tuple[str, str]] = []
+    items = raw if isinstance(raw, (list, tuple)) else [raw]
+    for item in items:
+        text = str(item or "").strip()
+        if not text or "=" not in text:
+            continue
+        head, _, tail = text.partition("=")
+        head = head.strip()
+        if not head:
+            continue
+        for part in tail.replace("，", ",").split(","):
+            other = part.strip()
+            if other and other != head:
+                pairs.append((head, other))
+    return pairs
 
 
 def filter_by_reliability(

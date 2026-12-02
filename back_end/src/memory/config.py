@@ -200,6 +200,20 @@ class Settings(BaseSettings):
     SATELLITE_RELIABILITY_AT_ZERO: float = 0.9
     SATELLITE_RELIABILITY_AT_ONE: float = 0.1
 
+    #: 显式声明「同一实体的多个称呼」（spec 077）。
+    #:
+    #: 格式：`["规范名=别名1,别名2", ...]`。等价关系无向。
+    #:
+    #: 为什么需要它：attention 表按名字精确匹配，而同一实体在群里可能有
+    #: 好几种叫法（`鱼鱼子` / `鱼鱼子sleepy` / `🐟`）。图里的 `ALIAS_OF`
+    #: 边能覆盖一部分，但「用户口头说明的等价」只能显式写。
+    #:
+    #: **独立运行的 bot 各自是一个实体** —— 它们的多个昵称同样按这条处理，
+    #: 不因为「是 bot」就特殊对待。
+    ATTENTION_ALIAS_PAIRS: list[str] = [
+        "鱼鱼子=鱼鱼子sleepy,🐟",
+    ]
+
     #: **安全上限**（不是策略）：真出现几百条说明提示词被绕过。
     #: 用户要求「不限制数量」，所以默认值远大于正常情形，只防写爆图。
     SATELLITE_MAX_PER_EVENT: int = 50

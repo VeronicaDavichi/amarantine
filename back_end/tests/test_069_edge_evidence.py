@@ -431,6 +431,8 @@ def _write_alias(driver, namespace: str, event_id: str, *, created_at: str,
         session.run(
             GO.MERGE_EVENT_CYPHER, namespace=namespace, event_id=event_id,
             summary="x", date_start="2026-12-01", date_end=None,
+        time_start=None,
+        time_end=None,
             types=["general"], importance=0.5, pinned=False, retention="normal",
             weaviate_id=None, ingested_at=created_at,
         ).consume()

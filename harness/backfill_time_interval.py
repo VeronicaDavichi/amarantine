@@ -17,6 +17,7 @@
 """
 import base64
 import json
+import os
 import sys
 import time
 import urllib.request
@@ -29,7 +30,20 @@ from memory.services.local_paths import load_settings_from_project
 from memory.services.raw_quote import RawQuoteStore, db_path_from_settings
 from memory.services.weaviate_store import COLLECTION
 
-NS = "qq-505456846-v2"
+# namespace 从环境/参数取，**不要硬编码**。
+# 这个占位符已经坑了三次（spec 073 survey、spec 075 测试、本脚本）：
+# 查询打到不存在的域 → 永远返回 0 → 看起来像「数据没写进去」。
+# namespace **显式传参**，不从 `.env` 猜。
+#
+# 踩过：`.env` 的 MEMORY_NAMESPACE 是旧域 `qq-10000000001`，
+# 而活动域是 `qq-10000000001-v2` —— 猜错就打错域，`times_for` 全空，
+# 报「缺时间 N 张」，看起来像时间没入库。
+import argparse as _ap
+
+_parser = _ap.ArgumentParser()
+_parser.add_argument("--namespace", default="qq-10000000001-v2")
+_args, _ = _parser.parse_known_args()
+NS = _args.namespace
 s = load_settings_from_project()
 base = str(s.WEAVIATE_URL).rstrip("/")
 NEO = "http://127.0.0.1:7474/db/neo4j/tx/commit"

@@ -74,8 +74,7 @@ def extract_with_llm(
     复用项目已有的 `llm_labeler.chat()`（同一套配置/超时/错误类型），
     只换 system prompt：它问的是「长期事实」，不是「打标」。
     """
-    from memory.services.llm_labeler import LLMError, _SATELLITE as _SYS_FALLBACK  # noqa: F401
-    from memory.services.llm_labeler import chat
+    from memory.services.llm_labeler import LLMError, chat
 
     try:
         raw = chat(
