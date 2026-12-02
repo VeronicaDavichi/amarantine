@@ -15,6 +15,7 @@
 3. 图里 Person 节点有没有它们
 4. 精确名字匹配为什么失败
 """
+import os
 import json
 import sys
 import urllib.request
@@ -27,7 +28,9 @@ from memory.services.entity_attention import AttentionStore, db_path_for
 from memory.services.local_paths import load_settings_from_project
 from memory.services.weaviate_store import COLLECTION
 
-NS = "qq-505456846-v2"
+NS = (os.environ.get("MEMORY_NAMESPACE")
+      or str(getattr(load_settings_from_project(), "MEMORY_NAMESPACE", ""))
+      or "")
 s = load_settings_from_project()
 base = str(s.WEAVIATE_URL).rstrip("/")
 

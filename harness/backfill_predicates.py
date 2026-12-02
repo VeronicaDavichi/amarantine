@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """给已有的 EXTENDS 边补归一谓词（spec 078），并验证聚合查询可用。"""
+import os
 import base64
 import json
 import sys
@@ -11,7 +12,9 @@ sys.stdout.reconfigure(encoding="utf-8")
 from memory.core.satellite import PREDICATES, normalize_predicate
 from memory.services.local_paths import load_settings_from_project
 
-NS = "qq-505456846-v2"
+NS = (os.environ.get("MEMORY_NAMESPACE")
+      or str(getattr(load_settings_from_project(), "MEMORY_NAMESPACE", ""))
+      or "")
 s = load_settings_from_project()
 auth = "Basic " + base64.b64encode(
     f"{s.NEO4J_USER}:{s.NEO4J_PASSWORD}".encode()).decode()

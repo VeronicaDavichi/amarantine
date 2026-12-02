@@ -6,6 +6,7 @@
 用户选了「原文也清」。如果语料覆盖不全，清掉原文就永久丢数据。
 必须先算清差多少，再决定能否执行。
 """
+import os
 import json
 import sqlite3
 import sys
@@ -18,7 +19,9 @@ from memory.services.local_paths import load_settings_from_project
 from memory.services.raw_quote import db_path_from_settings
 
 GROUP = "485490399"
-NS = "qq-505456846-v2"
+NS = (os.environ.get("MEMORY_NAMESPACE")
+      or str(getattr(load_settings_from_project(), "MEMORY_NAMESPACE", ""))
+      or "")
 ROOT = Path("/mnt/e/PycharmProjects/amarantine/harness/corpus")
 s = load_settings_from_project()
 

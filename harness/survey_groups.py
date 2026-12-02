@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """清点：当前域里有哪些群（session_id），各多少原文/卡片。"""
+import os
 import base64
 import json
 import sqlite3
@@ -14,7 +15,9 @@ from memory.services.local_paths import load_settings_from_project
 from memory.services.raw_quote import db_path_from_settings
 from memory.services.weaviate_store import COLLECTION
 
-NS = "qq-505456846-v2"
+NS = (os.environ.get("MEMORY_NAMESPACE")
+      or str(getattr(load_settings_from_project(), "MEMORY_NAMESPACE", ""))
+      or "")
 s = load_settings_from_project()
 base = str(s.WEAVIATE_URL).rstrip("/")
 

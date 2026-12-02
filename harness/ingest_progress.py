@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """看重灌进度：卡片数 / 原文数 / 图节点数。"""
+import os
 import json
 import sqlite3
 import sys
@@ -12,7 +13,9 @@ from memory.services.local_paths import load_settings_from_project
 from memory.services.raw_quote import db_path_from_settings
 from memory.services.weaviate_store import COLLECTION
 
-NS = "qq-505456846-v2"
+NS = (os.environ.get("MEMORY_NAMESPACE")
+      or str(getattr(load_settings_from_project(), "MEMORY_NAMESPACE", ""))
+      or "")
 GROUP = "485490399"
 s = load_settings_from_project()
 base = str(s.WEAVIATE_URL).rstrip("/")

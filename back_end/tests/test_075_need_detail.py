@@ -170,3 +170,51 @@ def test_mcp_tool_schema_has_need_detail() -> None:
     assert "need_detail" in props
     assert props["need_detail"]["type"] == "boolean"
     assert props["need_detail"]["default"] is False
+
+def test_no_placeholder_namespace_in_harness() -> None:
+    """**守卫**：harness 与测试里不许出现脱敏占位符 namespace。
+
+    这个坑犯了三次（spec 073 的 survey、spec 075 的测试、
+    backfill_time_interval）。症状永远是「查询返回 0，看着像数据没写」，
+    排查成本很高。这里用一条扫描把它变成会红的测试。
+    """
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    bad = []
+    # **只扫 harness** —— `back_end/tests/` 里用假 namespace 做单元测试
+    # 是合理的（不查真库），不该被这条守卫拦。
+    for pat in ("harness/*.py",):
+        for f in root.glob(pat):
+            if f.name == "test_075_need_detail.py":
+                continue  # 本文件里写着这个模式串，跳过
+            try:
+                text = f.read_text(encoding="utf-8")
+            except Exception:  # noqa: BLE001
+                continue
+            for line in text.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("#"):
+                    continue
+                # 只抓**真赋值**：`NS = "qq-10000000001..."` 或
+                # `namespace="qq-10000000001..."`。
+                # 文档里的用法示例（`--namespace qq-10000000001`）不算 ——
+                # 那是给人看的，脚本运行时会用参数/配置。
+                if "10000000001" not in stripped:
+                    continue
+                # **只标「纯字面量」**：整行只有 `NS = "..."`，没有别的取值来源。
+                #
+                # `os.environ.get("MEMORY_NAMESPACE", "占位符")` 是**允许**的：
+                # 运行时会用参数/配置，占位符只是最后兜底。
+                # 而且 `scrub_privacy.py --apply`（提交前必跑）会把真实群号
+                # 改写成占位符 —— 所以「兜底值里出现占位符」不可避免，
+                # 真正要防的是「只写死号码，不给覆盖途径」。
+                has_source = ("environ" in stripped
+                              or "argv" in stripped
+                              or "getattr" in stripped
+                              or "MEMORY_NAMESPACE" in stripped)
+                if has_source:
+                    continue
+                if stripped.startswith("NS = ") or stripped.startswith("NS="):
+                    bad.append(f"{f.name}: {stripped[:70]}")
+    assert not bad, "发现占位符 namespace：\n" + "\n".join(bad)

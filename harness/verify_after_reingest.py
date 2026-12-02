@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """重灌后的状态核实（spec 073/075/076 是否真的生效）。"""
+import os
 import base64
 import json
 import sqlite3
@@ -13,7 +14,9 @@ from memory.services.local_paths import load_settings_from_project
 from memory.services.raw_quote import db_path_from_settings
 from memory.services.weaviate_store import COLLECTION
 
-NS = "qq-505456846-v2"
+NS = (os.environ.get("MEMORY_NAMESPACE")
+      or str(getattr(load_settings_from_project(), "MEMORY_NAMESPACE", ""))
+      or "")
 s = load_settings_from_project()
 base = str(s.WEAVIATE_URL).rstrip("/")
 auth = "Basic " + base64.b64encode(

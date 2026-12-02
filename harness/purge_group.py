@@ -21,6 +21,7 @@
 """
 from __future__ import annotations
 
+import os
 import argparse
 import base64
 import json
@@ -37,7 +38,9 @@ from memory.services.local_paths import load_settings_from_project
 from memory.services.raw_quote import db_path_from_settings
 from memory.services.weaviate_store import COLLECTION
 
-NS = "qq-505456846-v2"
+NS = (os.environ.get("MEMORY_NAMESPACE")
+      or str(getattr(load_settings_from_project(), "MEMORY_NAMESPACE", ""))
+      or "")
 BACKUPS = Path("/mnt/e/PycharmProjects/amarantine/backups")
 
 
