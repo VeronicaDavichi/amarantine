@@ -7,6 +7,7 @@
 
 重建数据直接从上一次运行的日志里取（避免再跑 25 分钟且结果会变）。
 """
+import os
 import base64
 import json
 import re
@@ -17,7 +18,7 @@ sys.path.insert(0, "/mnt/e/PycharmProjects/amarantine/harness")
 sys.path.insert(0, "/mnt/e/PycharmProjects/amarantine/back_end/src")
 sys.stdout.reconfigure(encoding="utf-8")
 
-NS = "qq-10000000001"
+NS = os.environ.get("MEMORY_NAMESPACE", "qq-10000000001-v2")
 NEO = "http://127.0.0.1:7474/db/neo4j/tx/commit"
 PREDS = ["OWNS", "MAINTAINS", "COLLABORATES_WITH", "DEPENDS_ON"]
 LOG = "/tmp/rel_nomk.log"

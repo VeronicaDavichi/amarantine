@@ -59,6 +59,69 @@ MAX_STATE_LEN = 60
 DEFAULT_MAX_PER_EVENT = 50
 
 
+#: 延伸关系的**有限谓词集**（spec 078）。
+#:
+#: 从实测抽出的自由文本归纳而来（见模块 docstring）。加新谓词前先问：
+#: 「会不会有另一种说法也落到它上面？」—— 否则就是在造同义词。
+PREDICATES: frozenset[str] = frozenset({
+    "OWNER",      # 归属于谁（被拥有）：主人 / 归属
+    "FAMILY",     # 亲属：母亲 / 家人
+    "MEMBER_OF",  # 属于哪个群/组织：群身份 / 群内身份
+    "OWNS",       # 拥有什么：物件 / 画作 / 宠物
+    "IDENTITY",   # 本质身份：AI / 野生 / 职业
+    "ROLE",       # 群内角色：群主 / 管理 / 普通成员
+    "LOCATION",   # 所在位置
+    "ATTRIBUTE",  # 其它稳定属性（兜底，**不可省**）
+})
+
+#: 兜底谓词。归不进任何一类时用它，不丢事实。
+FALLBACK_PREDICATE = "ATTRIBUTE"
+
+#: 关键词 → 谓词的映射（**保序**：先匹配到的赢）。
+#:
+#: 为什么用关键词而不是让 LLM 自由发挥：谓词必须**确定**，
+#: 同一句话两次抽取要落到同一个谓词，否则聚合查询仍然不可用。
+_PREDICATE_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
+    # 亲属要排在 OWNER 前面：「家人/监护人」里有「家人」也有「监护」，
+    # 但语义是亲属，不是归属。
+    (("家人", "亲属", "父亲", "母亲", "爸", "妈", "兄弟", "姐妹",
+      "儿子", "女儿", "监护人", "配偶", "夫妻"), "FAMILY"),
+    (("群身份", "群内身份", "所属群", "属于群", "群成员", "成员",
+      "组织", "团队", "社团"), "MEMBER_OF"),
+    (("群主", "管理员", "管理权限", "普通成员", "角色", "职位"), "ROLE"),
+    (("主人", "归属", "领养", "认领", "监护人"), "OWNER"),
+    (("拥有", "所有物", "物件", "物品", "画作", "宠物", "账号",
+      "道具", "装备", "扇子", "盆"), "OWNS"),
+    (("身份", "本质", "种族", "物种", "是 ai", "ai", "野生", "职业"), "IDENTITY"),
+    (("位置", "所在地", "住", "城市", "地址", "地区"), "LOCATION"),
+)
+
+
+def normalize_predicate(relation: str) -> str:
+    """把自由文本关系名归一成 `PREDICATES` 里的一个。
+
+    Args:
+        relation: LLM 给的原始关系名（如「归属（家庭或主人）」）。
+
+    Returns:
+        `PREDICATES` 中的成员；归不进则 `FALLBACK_PREDICATE`。
+
+    Note:
+        **匹配顺序有意义**（`_PREDICATE_RULES` 是保序的）：
+        「家人/监护人」同时命中「家人」和「监护」，先命中 FAMILY 才对
+        —— 它的语义是亲属，不是归属。
+    """
+    raw = str(relation or "").strip()
+    if not raw:
+        return FALLBACK_PREDICATE
+    low = raw.lower()
+    for keywords, pred in _PREDICATE_RULES:
+        for kw in keywords:
+            if kw in low:
+                return pred
+    return FALLBACK_PREDICATE
+
+
 #: f(attention) 在 attention=0 处的取值（**最严**的阈值）
 DEFAULT_RELIABILITY_AT_ZERO = 0.9
 #: f(attention) 在 attention=1 处的取值（**最松**的阈值）
@@ -125,6 +188,11 @@ class SatelliteFact:
     name: str
     #: 状态（已死亡 / 在读大学 / 坏掉了 …），可空
     state: str | None = None
+    #: 归一后的谓词（`PREDICATES` 里的一个）。查询用它，别用 `relation`。
+    #:
+    #: 为空时由图写入层按 `relation` 归一（`normalize_predicate`），
+    #: 保证老数据也能补上。
+    predicate: str = ""
     #: **这条边的可靠性**（0~1）。
     #:
     #: 用户：「延伸的时候判定有多大可靠性这里建立一条边……当边可靠性
@@ -147,9 +215,15 @@ _SATELLITE_SYSTEM = """你在补充一个人的**长期背景事实**。
 要求：
 - 只提取**长期成立**的事实（亲属关系、生死、职业、拥有的东西、住址等）
 - 不要提取「这件事本身」（谁骂了谁、谁说了什么）—— 那是事件，不是背景
-- 每条给：`subject`（原文里的主体名，通常是主角）、`relation`（与主体的关系）、
+- 每条给：`subject`（原文里的主体名，通常是主角）、
+  `predicate`（**必须从下面 8 个里选一个**）、
+  `relation`（原文措辞的关系名）、
   `name`（这个延伸物叫什么）、`state`（状态，可为 null）、
   `reliability`（**这条事实从原文能推断出的把握**，0~1 的小数）
+- `predicate` 只能取：`OWNER`（归属于谁）/ `FAMILY`（亲属）/
+  `MEMBER_OF`（属于哪个群或组织）/ `OWNS`（拥有什么）/
+  `IDENTITY`（本质身份）/ `ROLE`（群内角色）/ `LOCATION`（位置）/
+  `ATTRIBUTE`（其它稳定属性）
 - `reliability` 怎么给：原文**明说**了给 0.9+；能从措辞**明确推出**给 0.7~0.9；
   只是**暗示/靠常识补全**给 0.3~0.6；**纯猜**给 0.1~0.3
 - 没有长期事实就返回空数组
@@ -161,8 +235,8 @@ b：a你发什么疯，你妈死了
 a：我妈早死了你这骂不到我
 主角：a
 输出：
-{"facts": [{"subject": "a", "relation": "母亲", "name": "母亲",
-            "state": "已死亡", "reliability": 0.95}]}
+{"facts": [{"subject": "a", "predicate": "FAMILY", "relation": "母亲",
+            "name": "母亲", "state": "已死亡", "reliability": 0.95}]}
 
 只输出 JSON，不要解释。"""
 
@@ -220,8 +294,13 @@ def parse_facts(
             reli = 0.5
         reli = min(1.0, max(0.0, reli))
 
-        out.append(SatelliteFact(subject=sub, relation=rel, name=name,
-                                 state=state, reliability=reli))
+        # 谓词：LLM 给的若在集合内就用它，否则**按 relation 归一**。
+        # 归一兜底保证不出现集合外的值 —— 查询侧只认 `PREDICATES`。
+        pred_raw = str(item.get("predicate") or "").strip().upper()
+        pred = pred_raw if pred_raw in PREDICATES else normalize_predicate(rel)
+
+        out.append(SatelliteFact(subject=sub, predicate=pred, relation=rel,
+                                 name=name, state=state, reliability=reli))
         # 安全上限（不是策略）：真出现几百条说明提示词被绕过，
         # 截断比写爆图好。默认值远大于正常情形。
         if len(out) >= int(max_facts):

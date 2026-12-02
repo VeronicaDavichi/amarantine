@@ -24,6 +24,7 @@ import logging
 from typing import Any
 
 from memory.core.satellite import (
+    normalize_predicate as _normalize,
     DEFAULT_MAX_PER_EVENT,
     _SATELLITE_SYSTEM,
     SatelliteFact,
@@ -47,7 +48,9 @@ SET s.state = item.state, s.relation = item.relation,
     s.last_seen = $created_at
 MERGE (p)-[r:EXTENDS]->(s)
 ON CREATE SET r.created_at = $created_at
-SET r.relation = item.relation, r.reliability = item.reliability
+SET r.relation = item.relation,
+    r.predicate = item.predicate,
+    r.reliability = item.reliability
 RETURN count(*)
 """
 
@@ -114,6 +117,8 @@ def write_satellite_edges(
             "name": f.name,
             "state": f.state,
             "relation": f.relation,
+            # 归一谓词（有限集）：查询用它，`relation` 保留原文可审计
+            "predicate": f.predicate or _normalize(f.relation),
             # 可靠性是**边的属性**（用户要求）—— 留痕，便于事后审计
             # 「这条边当初凭多少把握建出来的」。
             "reliability": float(f.reliability),

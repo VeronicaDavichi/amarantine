@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import os
 import base64
 import json
 import pathlib
@@ -15,7 +16,7 @@ import urllib.request
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "back_end" / "src"))
 
-NS = "qq-10000000001"
+NS = os.environ.get("MEMORY_NAMESPACE", "qq-10000000001-v2")
 GID = "485490399"
 NEO = "http://127.0.0.1:7474/db/neo4j/tx/commit"
 

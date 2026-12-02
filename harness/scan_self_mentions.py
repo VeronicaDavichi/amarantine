@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """查：有多少卡摘要里出现「本人」的某个名字或代词。"""
+import os
 import json
 import sys
 import urllib.request
@@ -9,7 +10,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 from memory.services.local_paths import load_settings_from_project  # noqa: E402
 from memory.services.self_identity import resolve_self  # noqa: E402
 
-NS = "qq-10000000001"
+NS = os.environ.get("MEMORY_NAMESPACE", "qq-10000000001-v2")
 s = load_settings_from_project()
 got = resolve_self(s, namespace=NS)
 names = {*(got.get("names") or []), *(got.get("nicknames") or []),
