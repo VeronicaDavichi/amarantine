@@ -837,7 +837,10 @@ def _write_satellite_facts(
     整个函数吞掉所有异常 —— 写卡是主路径，延伸节点是附加信息。
     """
     try:
-        from memory.core.satellite import pick_subjects
+        from memory.core.satellite import (
+            filter_by_reliability,
+            subjects_with_attention,
+        )
         from memory.services.satellite_graph import (
             extract_with_llm,
             write_satellite_edges,
@@ -848,17 +851,33 @@ def _write_satellite_facts(
             for e in (getattr(card, "entities", []) or [])
             if getattr(e, "name", None)
         ]
-        subjects = pick_subjects(names, namespace, settings=settings)
+        subjects = subjects_with_attention(names, namespace, settings=settings)
         if not subjects:
             return
         if not raw_text.strip():
             return
 
-        max_subj = int(getattr(settings, "SATELLITE_MAX_SUBJECTS", 1))
+        max_subj = int(getattr(settings, "SATELLITE_MAX_SUBJECTS", 2))
         facts = []
-        for subject in subjects[:max_subj]:
-            facts.extend(extract_with_llm(
-                text=raw_text, subject=subject, settings=settings))
+        kept = []
+        for subject, attention in subjects[:max_subj]:
+            got = extract_with_llm(
+                text=raw_text, subject=subject, settings=settings)
+            if not got:
+                continue
+            facts.extend(got)
+            # **按 f(attention) 丢边**（用户核心要求）。
+            #
+            # 不限制条数：留下的多少由曲线决定 —— attention 高时阈值低，
+            # 弱边也活；attention 低时只有很确定的才留。
+            survived = filter_by_reliability(got, attention,
+                                            settings=settings)
+            kept.extend(survived)
+            logger.debug(
+                "延伸筛选 | %s att=%.2f 抽出 %d 条 → 留下 %d 条",
+                subject, attention, len(got), len(survived),
+            )
+        facts = kept
         if not facts:
             return
 

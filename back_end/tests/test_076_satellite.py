@@ -80,9 +80,135 @@ def test_parse_respects_max() -> None:
     assert len(got) == 2
 
 
-def test_default_max_is_moderate() -> None:
-    """用户说「适量」—— 每条事件最多几条。"""
-    assert 1 <= DEFAULT_MAX_PER_EVENT <= 5
+def test_default_max_is_safety_only() -> None:
+    """**用户要求「不限制数量」** —— 这个上限只是防写爆图的安全阀，
+    必须远大于正常情形（不是 3~5 这种策略性截断）。"""
+    assert DEFAULT_MAX_PER_EVENT >= 20
+
+
+# ---------------------------------------------------------------- f(attention)
+
+
+def test_threshold_endpoints() -> None:
+    """f(0)=0.9（最严）、f(1)=0.1（最松）。"""
+    from memory.core.satellite import reliability_threshold
+
+    assert reliability_threshold(0.0) == pytest.approx(0.9)
+    assert reliability_threshold(1.0) == pytest.approx(0.1)
+
+
+def test_threshold_is_exponentially_decreasing() -> None:
+    """**用户要求**：f(attention) 是**指数下降**型函数。"""
+    from memory.core.satellite import reliability_threshold as f
+
+    vals = [f(t / 10) for t in range(11)]
+    # 严格单调下降
+    assert all(a > b for a, b in zip(vals, vals[1:]))
+    # 指数型：相邻比值为常数（f(t+0.1)/f(t) 恒定）
+    ratios = [vals[i + 1] / vals[i] for i in range(len(vals) - 1)]
+    for r in ratios:
+        assert r == pytest.approx(ratios[0], rel=1e-6)
+
+
+def test_threshold_clamps_input() -> None:
+    from memory.core.satellite import reliability_threshold as f
+
+    assert f(-1.0) == pytest.approx(f(0.0))
+    assert f(2.0) == pytest.approx(f(1.0))
+    assert f(None) == pytest.approx(f(0.0))  # type: ignore[arg-type]
+
+
+def test_threshold_degenerate_config_is_constant() -> None:
+    """配置写反（at_zero <= at_one）时退化常数，不抛异常。"""
+    from memory.core.satellite import reliability_threshold as f
+
+    assert f(0.0, at_zero=0.2, at_one=0.8) == pytest.approx(0.2)
+    assert f(1.0, at_zero=0.2, at_one=0.8) == pytest.approx(0.2)
+
+
+def test_filter_discards_low_reliability() -> None:
+    """**核心**：可靠性低于 f(attention) 的边被丢弃。"""
+    from memory.core.satellite import filter_by_reliability
+
+    facts = [
+        SatelliteFact(subject="a", relation="母亲", name="母亲",
+                      reliability=0.95),
+        SatelliteFact(subject="a", relation="猜的", name="猜的",
+                      reliability=0.10),
+    ]
+    # attention=0 → f=0.9 → 只留 0.95
+    kept = filter_by_reliability(facts, 0.0, settings=None)
+    assert [k.relation for k in kept] == ["母亲"]
+    # attention=1 → f=0.1 → 两条都留（0.10 >= 0.10）
+    kept = filter_by_reliability(facts, 1.0, settings=None)
+    assert len(kept) == 2
+
+
+def test_filter_is_monotone_in_attention() -> None:
+    """**用户预期的倾向**：attention 越高，留下的边越多（单调不减）。"""
+    from memory.core.satellite import filter_by_reliability
+
+    facts = [
+        SatelliteFact(subject="a", relation=f"r{i}", name=f"n{i}",
+                      reliability=0.1 * (i + 1))
+        for i in range(9)
+    ]
+    counts = [len(filter_by_reliability(facts, t / 10, settings=None))
+              for t in range(11)]
+    assert all(a <= b for a, b in zip(counts, counts[1:])), counts
+    assert counts[-1] > counts[0], "attention 高时必须能留住更多边"
+
+
+def test_threshold_from_settings() -> None:
+    """阈值曲线参数来自配置，可调。"""
+    from memory.core.satellite import filter_by_reliability
+
+    class S:
+        SATELLITE_RELIABILITY_AT_ZERO = 0.5
+        SATELLITE_RELIABILITY_AT_ONE = 0.1
+
+    facts = [SatelliteFact(subject="a", relation="r", name="n",
+                           reliability=0.6)]
+    # f(0)=0.5 → 0.6 >= 0.5 留下
+    assert len(filter_by_reliability(facts, 0.0, settings=S())) == 1
+
+
+def test_reliability_parsed_and_clamped() -> None:
+    raw = json.dumps({"facts": [
+        {"subject": "a", "relation": "母亲", "name": "母亲",
+         "state": "已死亡", "reliability": 0.95},
+        {"subject": "a", "relation": "猜", "name": "猜", "reliability": 3},
+        {"subject": "a", "relation": "漏", "name": "漏"},
+    ]}, ensure_ascii=False)
+    got = parse_facts(raw, subject="a", max_facts=50)
+    assert got[0].reliability == pytest.approx(0.95)
+    assert got[1].reliability == pytest.approx(1.0)   # 夹到上限
+    assert got[2].reliability == pytest.approx(0.5)   # 缺失给中等把握
+
+
+def test_prompt_asks_for_reliability() -> None:
+    from memory.core.satellite import _SATELLITE_SYSTEM
+
+    assert "reliability" in _SATELLITE_SYSTEM
+    assert "不限制条数" in _SATELLITE_SYSTEM
+
+
+def test_edge_stores_reliability() -> None:
+    """可靠性是**边的属性**，要落库。"""
+    from memory.services.satellite_graph import MERGE_SATELLITE_CYPHER
+
+    assert "r.reliability" in MERGE_SATELLITE_CYPHER
+
+
+def test_subjects_with_attention_returns_values() -> None:
+    """下游要 attention 数值来算 f —— 只给名字不够。"""
+    import inspect
+
+    from memory.core import satellite
+
+    src = inspect.getsource(satellite.subjects_with_attention)
+    assert "list[tuple[str, float]]" in src
+    assert "AttentionStore" in src
 
 
 # ---------------------------------------------------------------- 提示词
@@ -194,5 +320,8 @@ def test_config_items_exist() -> None:
 
     s = Settings()
     assert s.SATELLITE_ENABLED is True
-    assert 0.5 <= s.SATELLITE_MIN_ATTENTION <= 1.0
+    # 门槛只是「要不要去看」，边能否留下由 f(attention) 决定，
+    # 所以门槛下探到 TIER_LOW(0.3)，让曲线有发挥空间。
+    assert 0.2 <= s.SATELLITE_MIN_ATTENTION <= 1.0
     assert 1 <= s.SATELLITE_MAX_SUBJECTS <= 5
+    assert 0.0 < s.SATELLITE_RELIABILITY_AT_ONE < s.SATELLITE_RELIABILITY_AT_ZERO <= 1.0

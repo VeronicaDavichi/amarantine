@@ -175,12 +175,34 @@ class Settings(BaseSettings):
     #
     # 低 attention 不做：成本线性增长，而且低关注度的延伸是噪声。
     SATELLITE_ENABLED: bool = True
-    #: 只有 attention ≥ 这个值的主体才建延伸节点
-    SATELLITE_MIN_ATTENTION: float = 0.7
-    #: 每条事件最多几个主体（控制 LLM 调用次数与节点数量，「适量」）
-    SATELLITE_MAX_SUBJECTS: int = 1
-    #: 每个主体最多几条延伸事实
-    SATELLITE_MAX_PER_EVENT: int = 3
+    #: 只有 attention ≥ 这个值的主体才**考虑**建延伸节点。
+    #:
+    #: 注意它只是「要不要去看」的门槛，**不是边的筛选条件** ——
+    #: 边能不能留由 `f(attention)` 决定（见下面两项）。
+    SATELLITE_MIN_ATTENTION: float = 0.3
+    #: 每条事件最多几个主体（控制 LLM 调用次数）
+    SATELLITE_MAX_SUBJECTS: int = 2
+
+    # ---------- f(attention)：可靠性阈值曲线（spec 076 修正）----------
+    #
+    # 用户：「延伸的时候判定有多大可靠性这里建立一条边，**不限制数量**，
+    # 当边可靠性低于 f(attention) 后，该边自动丢弃，
+    # f(attention) 应该是一个关于 attention 的**指数下降型函数**」。
+    #
+    #   f(t) = at_zero · exp(-k·t)，  k = ln(at_zero / at_one)
+    #
+    # 默认 at_zero=0.9 / at_one=0.1 → k≈2.197：
+    #
+    #   attention  0.0   0.3   0.5   0.7   1.0
+    #   f          0.90  0.47  0.30  0.19  0.10
+    #
+    # 所以 **attention 越高，能活下来的弱边越多** —— 这正是预期倾向。
+    SATELLITE_RELIABILITY_AT_ZERO: float = 0.9
+    SATELLITE_RELIABILITY_AT_ONE: float = 0.1
+
+    #: **安全上限**（不是策略）：真出现几百条说明提示词被绕过。
+    #: 用户要求「不限制数量」，所以默认值远大于正常情形，只防写爆图。
+    SATELLITE_MAX_PER_EVENT: int = 50
     #: LLM 输出额度
     SATELLITE_MAX_TOKENS: int = 800
 

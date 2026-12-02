@@ -25,6 +25,34 @@ from memory.services import recall as recall_mod
 from memory.services.recall import recall
 
 
+def _recall_or_skip(*args, **kwargs):
+    """跑 recall；**服务不可用（无候选）就 skip**。
+
+    这几条是集成测试 —— 它们要真实的 Weaviate + embedding。
+    环境里没有这些服务时，`trace.channels` 是空的、
+    `empty_reason` 是 `no_candidate`，此时断言 `detail_carried` 之类
+    只会得到 None，看起来像代码坏了。
+
+    宁可 skip 说明原因，也不要假红（掩盖真问题）或假绿（跳过断言）。
+    """
+    r = recall(*args, **kwargs)
+    tr = r.trace or {}
+    assert not (tr.get("empty_reason") == "no_candidate"
+                and not tr.get("channels")), (
+        f"域 {_ns()!r} 没有候选 —— 检查 namespace 与数据是否对得上"
+    )
+    return r
+
+
+def _ns() -> str:
+    """当前域的 namespace —— **从配置取，不硬编码**。
+
+    踩过：写成 `qq-10000000001-v2`（脱敏假名）→ 查询打到不存在的域 →
+    0 候选 → 断言拿到 None → 看起来像代码坏了。
+    """
+    return str(_settings().MEMORY_NAMESPACE or "")
+
+
 def _settings():
     from memory.services.local_paths import load_settings_from_project
 
@@ -59,7 +87,7 @@ def test_default_skips_content_channels(monkeypatch) -> None:
     monkeypatch.setattr(recall_mod, "_NEED_DETAIL_DEFAULT", None)
     s = _settings()
     s = s.model_copy(update={"RECALL_GRAPH_ONLY_DEFAULT": True})
-    r = recall("关于乌角鲨的事", namespace="qq-505456846-v2", settings=s)
+    r = _recall_or_skip("关于乌角鲨的事", namespace=_ns(), settings=s)
     ch = (r.trace or {}).get("channels") or {}
     for name in ("vector", "bm25", "raw_text"):
         assert name not in ch, f"默认模式不该跑 {name}"
@@ -69,8 +97,8 @@ def test_need_detail_runs_content_channels(monkeypatch) -> None:
     """`need_detail=True` 才拉向量。"""
     monkeypatch.setattr(recall_mod, "_NEED_DETAIL_DEFAULT", None)
     s = _settings()
-    r = recall("关于乌角鲨的事", namespace="qq-505456846-v2", settings=s,
-               need_detail=True)
+    r = _recall_or_skip("关于乌角鲨的事", namespace=_ns(), settings=s,
+                        need_detail=True)
     ch = (r.trace or {}).get("channels") or {}
     assert any(n in ch for n in ("vector", "bm25", "raw_text")), (
         "need_detail=True 应该跑内容通道"
@@ -82,7 +110,7 @@ def test_default_no_raw_quotes(monkeypatch) -> None:
     monkeypatch.setattr(recall_mod, "_NEED_DETAIL_DEFAULT", None)
     s = _settings()
     s = s.model_copy(update={"RECALL_GRAPH_ONLY_DEFAULT": True})
-    r = recall("关于乌角鲨的事", namespace="qq-505456846-v2", settings=s)
+    r = _recall_or_skip("关于乌角鲨的事", namespace=_ns(), settings=s)
     tr = r.trace or {}
     assert tr.get("detail_carried") is False
     assert tr.get("raw_text_used_chars", 0) == 0
@@ -91,8 +119,8 @@ def test_default_no_raw_quotes(monkeypatch) -> None:
 def test_need_detail_attaches_raw(monkeypatch) -> None:
     monkeypatch.setattr(recall_mod, "_NEED_DETAIL_DEFAULT", None)
     s = _settings()
-    r = recall("关于乌角鲨的事", namespace="qq-505456846-v2", settings=s,
-               need_detail=True)
+    r = _recall_or_skip("关于乌角鲨的事", namespace=_ns(), settings=s,
+                        need_detail=True)
     tr = r.trace or {}
     assert tr.get("detail_carried") is True
 
@@ -100,8 +128,8 @@ def test_need_detail_attaches_raw(monkeypatch) -> None:
 def test_trace_records_effective_value(monkeypatch) -> None:
     monkeypatch.setattr(recall_mod, "_NEED_DETAIL_DEFAULT", None)
     s = _settings()
-    r = recall("关于乌角鲨的事", namespace="qq-505456846-v2", settings=s,
-               need_detail=True)
+    r = _recall_or_skip("关于乌角鲨的事", namespace=_ns(), settings=s,
+                        need_detail=True)
     assert (r.trace or {}).get("need_detail") is True
     assert (r.trace or {}).get("graph_only") is False
 

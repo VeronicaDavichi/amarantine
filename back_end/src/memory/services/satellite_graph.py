@@ -47,7 +47,7 @@ SET s.state = item.state, s.relation = item.relation,
     s.last_seen = $created_at
 MERGE (p)-[r:EXTENDS]->(s)
 ON CREATE SET r.created_at = $created_at
-SET r.relation = item.relation
+SET r.relation = item.relation, r.reliability = item.reliability
 RETURN count(*)
 """
 
@@ -115,6 +115,9 @@ def write_satellite_edges(
             "name": f.name,
             "state": f.state,
             "relation": f.relation,
+            # 可靠性是**边的属性**（用户要求）—— 留痕，便于事后审计
+            # 「这条边当初凭多少把握建出来的」。
+            "reliability": float(f.reliability),
         }
         for f in facts
     ]

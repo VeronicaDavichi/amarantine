@@ -42,6 +42,7 @@
 from __future__ import annotations
 
 import json
+import math
 import logging
 import re
 from dataclasses import dataclass, field
@@ -52,8 +53,64 @@ logger = logging.getLogger("memory.satellite")
 #: 一个延伸节点的最大字段长度（防止 LLM 写出长句子塞进属性）
 MAX_NAME_LEN = 40
 MAX_STATE_LEN = 60
-#: 每条事件最多建几个延伸节点（用户：「适量」）
-DEFAULT_MAX_PER_EVENT = 3
+#: **安全上限**（不是策略）。用户明确要求「不限制数量」——
+#: 留下的条数由 `f(attention)` 曲线决定，不由这里截断。
+#: 这个值只用于防「提示词被绕过、模型一次吐出几百条」把图写爆。
+DEFAULT_MAX_PER_EVENT = 50
+
+
+#: f(attention) 在 attention=0 处的取值（**最严**的阈值）
+DEFAULT_RELIABILITY_AT_ZERO = 0.9
+#: f(attention) 在 attention=1 处的取值（**最松**的阈值）
+DEFAULT_RELIABILITY_AT_ONE = 0.1
+
+
+def reliability_threshold(
+    attention: float,
+    *,
+    at_zero: float | None = None,
+    at_one: float | None = None,
+) -> float:
+    """f(attention)：**指数下降**的可靠性阈值。
+
+    ## 用户的定义
+
+    > f(attention) 应该是一个关于 attention 的指数下降型函数
+
+    Args:
+        attention: 0~1（越界会被夹到区间内）。
+        at_zero: f(0)，默认 0.9（attention 低时只留几乎确定的边）。
+        at_one: f(1)，默认 0.1（attention 高时连弱边也留）。
+
+    Returns:
+        阈值。调用方保留 `reliability >= 阈值` 的边。
+
+    Note:
+        形式为 `f(t) = at_zero · exp(-k·t)`，且 `f(1) = at_one`：
+
+            k = ln(at_zero / at_one)
+
+        attention 越高 → 阈值越低 → **能活下来的弱边越多**。
+        这就是用户预期的「attention 越高弱边越多」倾向。
+    """
+    a0 = float(DEFAULT_RELIABILITY_AT_ZERO if at_zero is None else at_zero)
+    a1 = float(DEFAULT_RELIABILITY_AT_ONE if at_one is None else at_one)
+    a0 = min(1.0, max(0.0, a0))
+    a1 = min(1.0, max(0.0, a1))
+
+    try:
+        t = float(attention)
+    except (TypeError, ValueError):
+        t = 0.0
+    t = min(1.0, max(0.0, t))
+
+    # f(0) <= f(1) 或存在 0 → 不是下降曲线，退化成常数。
+    # **不报错**：配置写错时该保行为可预测，而不是让写卡路径抛异常。
+    if a0 <= a1 or a0 <= 0.0 or a1 <= 0.0:
+        return min(a0, a1)
+
+    k = math.log(a0 / a1)
+    return a0 * math.exp(-k * t)
 
 
 @dataclass(frozen=True)
@@ -68,6 +125,13 @@ class SatelliteFact:
     name: str
     #: 状态（已死亡 / 在读大学 / 坏掉了 …），可空
     state: str | None = None
+    #: **这条边的可靠性**（0~1）。
+    #:
+    #: 用户：「延伸的时候判定有多大可靠性这里建立一条边……当边可靠性
+    #: 低于 f(attention) 后，该边自动丢弃」。
+    #:
+    #: 所以它是**边的属性**，不是节点属性；筛选在写入前做。
+    reliability: float = 0.5
 
     def key_part(self) -> str:
         """并入节点 key 的稳定片段。"""
@@ -84,9 +148,12 @@ _SATELLITE_SYSTEM = """你在补充一个人的**长期背景事实**。
 - 只提取**长期成立**的事实（亲属关系、生死、职业、拥有的东西、住址等）
 - 不要提取「这件事本身」（谁骂了谁、谁说了什么）—— 那是事件，不是背景
 - 每条给：`subject`（原文里的主体名，通常是主角）、`relation`（与主体的关系）、
-  `name`（这个延伸物叫什么）、`state`（状态，可为 null）
+  `name`（这个延伸物叫什么）、`state`（状态，可为 null）、
+  `reliability`（**这条事实从原文能推断出的把握**，0~1 的小数）
+- `reliability` 怎么给：原文**明说**了给 0.9+；能从措辞**明确推出**给 0.7~0.9；
+  只是**暗示/靠常识补全**给 0.3~0.6；**纯猜**给 0.1~0.3
 - 没有长期事实就返回空数组
-- 最多 3 条
+- **不限制条数**，有几条写几条（把握小的也要写出来，reliability 标低即可）
 
 例：
 原文：
@@ -95,7 +162,7 @@ a：我妈早死了你这骂不到我
 主角：a
 输出：
 {"facts": [{"subject": "a", "relation": "母亲", "name": "母亲",
-            "state": "已死亡"}]}
+            "state": "已死亡", "reliability": 0.95}]}
 
 只输出 JSON，不要解释。"""
 
@@ -144,11 +211,87 @@ def parse_facts(
                 state = s
         if not rel or not name or not sub:
             continue
+
+        # 可靠性：**边的属性**（用户要求）。缺失时按「中等把握」处理 ——
+        # 不因为模型漏字段就把整条丢掉，也不假装它很确定。
+        try:
+            reli = float(item.get("reliability"))
+        except (TypeError, ValueError):
+            reli = 0.5
+        reli = min(1.0, max(0.0, reli))
+
         out.append(SatelliteFact(subject=sub, relation=rel, name=name,
-                                 state=state))
+                                 state=state, reliability=reli))
+        # 安全上限（不是策略）：真出现几百条说明提示词被绕过，
+        # 截断比写爆图好。默认值远大于正常情形。
         if len(out) >= int(max_facts):
             break
     return out
+
+
+def subjects_with_attention(
+    names: Iterable[str],
+    namespace: str,
+    *,
+    settings: Any,
+    min_attention: float | None = None,
+) -> list[tuple[str, float]]:
+    """返回 `[(名字, attention)]`，只保留 attention ≥ 门槛的。
+
+    **比 `pick_subjects` 多带 attention 值** —— 筛选阈值 f(attention)
+    需要它，所以下游必须拿到数值而不只是名字。
+    """
+    from memory.services.entity_attention import (
+        AttentionStore,
+        db_path_for,
+    )
+
+    pool = [str(n).strip() for n in (names or ()) if str(n or "").strip()]
+    if not pool:
+        return []
+    threshold = float(
+        min_attention
+        if min_attention is not None
+        else getattr(settings, "SATELLITE_MIN_ATTENTION", 0.0)
+    )
+    out: list[tuple[str, float]] = []
+    try:
+        store = AttentionStore(db_path_for(settings))
+        for name in pool:
+            got = store.get(namespace, name)
+            if got is None:
+                continue
+            att = float(got.attention)
+            if att >= threshold:
+                out.append((name, att))
+    except Exception as exc:  # noqa: BLE001 - 表不可用是增强项缺失
+        logger.debug("读 attention 失败（忽略延伸节点）: %s", exc)
+        return []
+    return out
+
+
+def filter_by_reliability(
+    facts: list[SatelliteFact],
+    attention: float,
+    *,
+    settings: Any = None,
+) -> list[SatelliteFact]:
+    """按 `f(attention)` 丢弃不可靠的边（用户的核心要求）。
+
+    > 当边可靠性低于 f(attention) 后，该边自动丢弃
+
+    **不限制条数** —— 留下的条数由曲线决定：attention 高时阈值低，
+    弱边也能活下来；attention 低时只有很确定的才留。
+
+    Returns:
+        保留下来的 facts（顺序不变）。
+    """
+    at_zero = getattr(settings, "SATELLITE_RELIABILITY_AT_ZERO", None) \
+        if settings is not None else None
+    at_one = getattr(settings, "SATELLITE_RELIABILITY_AT_ONE", None) \
+        if settings is not None else None
+    cut = reliability_threshold(attention, at_zero=at_zero, at_one=at_one)
+    return [f for f in facts if float(f.reliability) >= cut]
 
 
 def pick_subjects(
