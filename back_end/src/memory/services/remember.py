@@ -411,7 +411,11 @@ def remember_event(
         summary=summary,
         retention="normal",
         ingested_at=moment,
-        importance=importance,        emotion_intensity=decision.emotion_intensity if emotion_intensity else None,
+        importance=importance,
+        # 直接取 decision 里的浮点值，**不做真假判断** ——
+        # `0.0`（平静）是合法值；写成 `None` 会让「没情绪」和「没标注」
+        # 在数据里不可区分（实测 848 张卡受影响）。
+        emotion_intensity=decision.emotion_intensity,
         pinned=decision.pinned,
         pinned_source=decision.pinned_source,
         user_directive=decision.user_directive,

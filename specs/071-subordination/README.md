@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: complete
 created: 2026-12-01
 priority: high
 tags:
@@ -7,12 +7,15 @@ tags:
 - schema
 - recall
 created_at: 2026-12-01T04:12:49.121436200Z
-updated_at: 2026-12-01T04:12:55.222124517Z
+updated_at: 2026-12-02T09:54:30.320144329Z
+completed_at: 2026-12-02T09:54:30.320144329Z
 transitions:
 - status: planned
   at: 2026-12-01T04:12:54.998809714Z
 - status: in-progress
   at: 2026-12-01T04:12:55.222124517Z
+- status: complete
+  at: 2026-12-02T09:54:30.320144329Z
 ---
 # 从属矢量：给边加一个与强度正交的维度
 

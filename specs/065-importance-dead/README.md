@@ -163,3 +163,86 @@ ADR 对 LLM 自我打分有明确保留意见。直接上「让 LLM 给 importan
 可以考虑：列表模式的排序里，把 `attention` 也纳入加权
 （涉及高 attention 实体的卡排前面）。那不需要修 importance，
 是另一条路。
+
+## 复核（2026-12-02）：结论已变，不是「死值」了
+
+### 实测数据
+
+重灌 1794 张卡后：
+
+```
+importance：        min=0.5   max=0.62   mean=0.5219   var=0.00076
+emotion_intensity： min=0.05  max=0.8    mean=0.2764   var=0.0279
+                    946 张有值，848 张为 None
+```
+
+**方差不再是 0** —— `label_emotions_batch` 在 ingest 时生效，
+importance 通过情绪加成（`EMOTION_BOOST=0.1`）产生了分布：
+
+```
+emotion 0.2 → importance 0.52
+emotion 0.5 → importance 0.55
+emotion 0.8 → importance 0.58（封顶前）
+```
+
+所以本 spec 的核心判断（「importance 是死值 0.5」）**已不成立**。
+
+### 但发现两个真问题
+
+#### 问题 1（代码 bug，已修）：`0.0` 被写成 `None`
+
+`remember.py:414` 原来是：
+
+```python
+emotion_intensity=decision.emotion_intensity if emotion_intensity else None,
+```
+
+`0.0`（平静）是**合法情绪值**，但 `if emotion_intensity` 判它为假
+→ 写成 `None` → Weaviate 不写这个字段。
+
+**后果**：「没有情绪（0.0）」和「没有标注（None）」在数据里不可区分。
+实测 848 张是 None，无法判断它们平静还是没打标。
+
+修法：直接取 `decision.emotion_intensity`（它已是 `float(...)`），不做真假判断。
+
+#### 问题 2（数据缺失）：848 张打标失败
+
+抽样 20 张缺失的卡，**用现在的 labeler 重打标**：
+
+```
+问「要装点什么」            → 0.1
+「有人揉了揉对方的脸并亲了一口」  → 0.15
+「暴怒大骂」               → 0.9
+…20/20 全部 > 0（0.1~0.6）
+```
+
+**20/20 都打出了非零情绪** → 那 848 张当时是**打标失败**
+（长跑重灌时 LLM relay 不稳定/超时），不是真的平静。
+
+证据：`ingested_at` 分布显示「有值」集中在 01:13–02:06（UTC），
+之后写入的卡全部缺失 —— 典型的中途失败。
+
+### 影响
+
+| 影响 | 说明 |
+|---|---|
+| importance 停在 0.5 | 这 848 张的排序永远排在低重要度 |
+| `emotion_intensity` 缺失 | 情绪维度不可用，也无法区分「平静」和「失败」 |
+| 召回排序 | importance 参与打分，缺失即偏差 |
+
+### 待办
+
+- [x] 修 bug：`0.0` 不再写成 `None`
+- [ ] **回填 848 张**（需用户确认：要花 LLM 调用 + 写 848 张卡）
+- [ ] 给 ingest 加「打标失败」显式标记（而不是静默 0.0）
+      —— 否则下次长跑还会静默丢
+
+### 与 T4 方向选择的关系
+
+T4 原本问「importance 该怎么打分（A/B/C）」。现在前提变了：
+
+- 如果接受「情绪加成」这个方案 → T4 其实已经落地（`EMOTION_BOOST`），不用再选
+- 如果认为情绪≠重要性（ADR 的怀疑）→ 仍需要独立的重要性打分
+
+**这个判断仍需要用户拍板**，但它已经不是「功能没接通」的问题，
+而是「接通的方式对不对」的问题。
