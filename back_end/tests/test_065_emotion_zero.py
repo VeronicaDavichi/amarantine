@@ -30,8 +30,9 @@ def test_remember_passes_zero_through() -> None:
     assert "if emotion_intensity else None" not in src, (
         "0.0 会被当成 falsy 写成 None"
     )
-    # 正确写法：直接取 decision 的值
-    assert "emotion_intensity=decision.emotion_intensity" in src
+    # 正确写法：按 None/0.0 区分（0.0 保留、None 保留）
+    assert ("float(emotion_intensity) if emotion_intensity is not None "
+            "else None") in src
 
 
 def test_guard_decision_keeps_float() -> None:

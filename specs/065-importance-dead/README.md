@@ -233,9 +233,33 @@ emotion_intensity=decision.emotion_intensity if emotion_intensity else None,
 ### 待办
 
 - [x] 修 bug：`0.0` 不再写成 `None`
-- [ ] **回填 848 张**（需用户确认：要花 LLM 调用 + 写 848 张卡）
-- [ ] 给 ingest 加「打标失败」显式标记（而不是静默 0.0）
-      —— 否则下次长跑还会静默丢
+- [x] **回填 848 张**（首批 808 + 重试 40，全部成功）
+- [x] 给 ingest 加「打标失败」显式标记：
+      `label_emotions_batch` 失败返回 `[]`（不再伪装 0.0），
+      `ingest` 传 `emotion_intensity=None`，卡片字段留 `None`
+
+### 回填后的实测（2026-12-02）
+
+```
+emotion_intensity： None 0 张 / 0.0 8 张（真的平静）/ >0 1786 张（99.6%）
+importance：        min=0.5  max=0.62  mean=0.5406  var=0.00060
+                    分布 0.52→520 / 0.55→316 / 0.53→312 / 0.56→219 …
+```
+
+对比回填前：848 张钉在 exactly 0.5；现在只剩 **8 张**
+（那 8 张是 `emotion=0.0` 的真实平静），importance 有了真实分布。
+
+### 「失败」与「平静」的区分规则（写进代码注释与测试）
+
+| 返回/取值 | 含义 |
+|---|---|
+| `label_emotions_batch` 返回等长列表 | 成功（元素可为 0.0 = 真的平静） |
+| 返回 `[]` | **失败**（LLM 不可用/超时/条数不符） |
+| `EMOTION_LABEL_ENABLED=False` 返回全 0 | 功能没开（不是失败） |
+| 卡片 `emotion_intensity` 为 `None` | 未标注/失败 |
+| 卡片 `emotion_intensity` 为 `0.0` | 平静（断言） |
+
+这与 `subordination` 的中性值原则一致：失败时不能替用户断言。
 
 ### 与 T4 方向选择的关系
 

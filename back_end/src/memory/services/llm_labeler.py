@@ -155,8 +155,20 @@ def label_emotions_batch(
         summaries: 摘要列表。
 
     Returns:
-        与输入等长的 `0–1` 列表。**任何失败返回全 0**（不影响写卡）——
-        情绪是 importance 的加成项，拿不到就是不加成，与现状一致。
+        **成功**：与输入等长的 `0–1` 列表（元素可以是 `0.0`，那是真的平静）。
+        **失败**：空列表 `[]`。
+
+    Note:
+        **失败不能伪装成 0**（spec 065 复核）：
+
+        `0.0` 是一条断言 —— 「这段话平静」。而 LLM 超时/条数不符是
+        「不知道」。把两者混成 0，数据里就分不出「没情绪」和「没标注」，
+        实测导致 848 张卡静默丢失情绪、importance 永远停在 0.5。
+
+        这与 `subordination` 的中性值处理是同一个原则（那里明确写了
+        「失败时不能替用户断言」）。
+
+        调用方用 `len(values) == len(summaries)` 判成功。
     """
     import json as _json
 
@@ -182,19 +194,21 @@ def label_emotions_batch(
             timeout_s=timeout_s,
         )
     except LLMError as exc:
-        logger.warning("批量判情绪失败（按 0 处理）: %s", exc)
-        return [0.0] * len(items)
+        # 返回 `[]` = **打标失败**（不是「平静」）。见 docstring。
+        logger.warning("批量判情绪失败（标记为未知，不写 0）: %s", exc)
+        return []
     except Exception as exc:  # noqa: BLE001
-        logger.warning("批量判情绪异常（按 0 处理）: %s", type(exc).__name__)
-        return [0.0] * len(items)
+        logger.warning("批量判情绪异常（标记为未知）: %s", type(exc).__name__)
+        return []
 
     values = _parse_float_array(raw)
     if len(values) != len(items):
+        # 条数不符 = 这次打标不可信 → 整个批次标成未知，不要把 0 当结论。
         logger.warning(
-            "批量判情绪条数不符（要 %d 得 %d），按 0 处理",
+            "批量判情绪条数不符（要 %d 得 %d），标记为未知",
             len(items), len(values),
         )
-        return [0.0] * len(items)
+        return []
     return [max(0.0, min(1.0, v)) for v in values]
 
 

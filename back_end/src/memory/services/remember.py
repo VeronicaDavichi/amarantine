@@ -155,7 +155,11 @@ def remember_event(
     resolves: list[str] | None = None,
     pinned: bool = False,
     important: bool = False,
-    emotion_intensity: float = 0.0,
+    #: 情绪强度（0–1）。**`None` = 未标注/打标失败**，与 `0.0`（真的平静）区分。
+    #:
+    #: spec 065 复核：原来默认 0.0，而 ingest 在打标失败时也传 0.0，
+    #: 于是「平静」和「不知道」在数据里不可区分（实测 848 张卡受影响）。
+    emotion_intensity: float | None = None,
     context: str | None = None,
     raw_quote_ids: list[str] | None = None,
     #: 自定义锚点（spec 068 commit 通道）。缺省 = `raw_quote_ids[0]`。
@@ -232,7 +236,9 @@ def remember_event(
         summary=summary,
         pinned=pinned,
         important=important,
-        emotion_intensity=emotion_intensity,
+        # guards 要数值算 importance 加成；`None`（未知）按 0 加成处理，
+        # 但卡片字段仍保留 None —— 两者语义不同，不能合并。
+        emotion_intensity=float(emotion_intensity or 0.0),
     )
 
     moment = now or datetime.now(timezone.utc)
@@ -272,7 +278,9 @@ def remember_event(
     decision = apply_directive_guards(
         pinned=pinned,
         important=important,
-        emotion_intensity=emotion_intensity,
+        # guards 要数值算加成；`None`（未标注）按 0 加成，
+        # 但卡片字段仍存 None —— 两者语义不同（见第 427 行）。
+        emotion_intensity=float(emotion_intensity or 0.0),
         pinned_in_window=used,
         daily_max=settings.USER_DIRECTIVE_DAILY_MAX,
         explicit_important_floor=settings.EXPLICIT_IMPORTANT_FLOOR,
@@ -412,10 +420,15 @@ def remember_event(
         retention="normal",
         ingested_at=moment,
         importance=importance,
-        # 直接取 decision 里的浮点值，**不做真假判断** ——
-        # `0.0`（平静）是合法值；写成 `None` 会让「没情绪」和「没标注」
-        # 在数据里不可区分（实测 848 张卡受影响）。
-        emotion_intensity=decision.emotion_intensity,
+        # **区分「平静」与「未知」**：
+        # - 传了数值（含 0.0）→ 用它，`0.0` 是「真的平静」
+        # - 传 None → 留 None，表示「没标注/打标失败」
+        #
+        # 不能用 `if emotion_intensity` 或 `decision.emotion_intensity` ——
+        # 那两条都会把 0.0 变成 None，或把 None 变成 0.0，两个方向都错。
+        emotion_intensity=(
+            float(emotion_intensity) if emotion_intensity is not None else None
+        ),
         pinned=decision.pinned,
         pinned_source=decision.pinned_source,
         user_directive=decision.user_directive,

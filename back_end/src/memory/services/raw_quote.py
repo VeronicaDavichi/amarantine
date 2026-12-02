@@ -1026,7 +1026,12 @@ def run_ingest(
                 # （importance = 0.5 + EMOTION_BOOST × emotion）。
                 # 注意这是**观察**（这段话有多激动），不是「这件事多重要」——
                 # ADR 怀疑的是后者。
-                emotion_intensity=emotions[idx] if idx < len(emotions) else 0.0,
+                # spec 065 复核：打标失败（`label_emotions_batch` 返回 `[]`）
+                # → 传 `None`（未知），**不要伪装成 0.0**。
+                # `0.0` 是「平静」这个断言，失败是「不知道」。
+                emotion_intensity=(
+                    emotions[idx] if idx < len(emotions) else None
+                ),
                 speakers=_speakers,
             )
             outcome.events_created += 1
