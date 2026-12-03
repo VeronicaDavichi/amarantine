@@ -23,6 +23,7 @@
 - 只删「同组里除保留项外」的行
 - 删后复核：卡片引用覆盖率必须仍是 100%
 """
+import os
 import json
 import sqlite3
 import sys
@@ -35,7 +36,9 @@ sys.stdout.reconfigure(encoding="utf-8")
 from memory.services.local_paths import load_settings_from_project
 from memory.services.raw_quote import db_path_from_settings
 
-NS = "qq-505456846-v2"
+NS = (os.environ.get("MEMORY_NAMESPACE")
+      or str(getattr(load_settings_from_project(), "MEMORY_NAMESPACE", ""))
+      or "")
 s = load_settings_from_project()
 base = str(s.WEAVIATE_URL).rstrip("/")
 

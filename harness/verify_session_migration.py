@@ -7,6 +7,7 @@
 
 所以必须验证：原来 `#w1` 结尾的消息，现在能被 `#w2` 开头取的上下文看到。
 """
+import os
 import sqlite3
 import sys
 
@@ -16,7 +17,9 @@ sys.stdout.reconfigure(encoding="utf-8")
 from memory.services.local_paths import load_settings_from_project
 from memory.services.raw_quote import RawQuoteStore, db_path_from_settings
 
-NS = "qq-505456846-v2"
+NS = (os.environ.get("MEMORY_NAMESPACE")
+      or str(getattr(load_settings_from_project(), "MEMORY_NAMESPACE", ""))
+      or "")
 LEGACY = "qq-g-485490399"       # 原 #w1..#w13 + base 合并后的身份
 s = load_settings_from_project()
 store = RawQuoteStore(db_path_from_settings(s))

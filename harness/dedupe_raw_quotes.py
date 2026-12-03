@@ -18,6 +18,7 @@
 按 `(namespace, quote_id)` 去重，每个 quote_id 只留一行
 （保留最早那行，`created_at` 最小）。
 """
+import os
 import sqlite3
 import sys
 
@@ -27,7 +28,9 @@ sys.stdout.reconfigure(encoding="utf-8")
 from memory.services.local_paths import load_settings_from_project
 from memory.services.raw_quote import db_path_from_settings
 
-NS = "qq-505456846-v2"
+NS = (os.environ.get("MEMORY_NAMESPACE")
+      or str(getattr(load_settings_from_project(), "MEMORY_NAMESPACE", ""))
+      or "")
 s = load_settings_from_project()
 path = db_path_from_settings(s)
 con = sqlite3.connect(path)

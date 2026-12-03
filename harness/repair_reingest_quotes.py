@@ -15,6 +15,7 @@
 按 `quote_id_for(...)` 原算法重算出 `reingest` 行的 id，
 直接 INSERT 回来。纯 SQL，秒级。
 """
+import os
 import sqlite3
 import sys
 
@@ -24,7 +25,9 @@ sys.stdout.reconfigure(encoding="utf-8")
 from memory.services.local_paths import load_settings_from_project
 from memory.services.raw_quote import db_path_from_settings, quote_id_for
 
-NS = "qq-505456846-v2"
+NS = (os.environ.get("MEMORY_NAMESPACE")
+      or str(getattr(load_settings_from_project(), "MEMORY_NAMESPACE", ""))
+      or "")
 SESSIONS = ("qq-718681618", "qq-860617936")
 s = load_settings_from_project()
 con = sqlite3.connect(db_path_from_settings(s))

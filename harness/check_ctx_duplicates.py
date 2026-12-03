@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """查：上下文里为什么出现重复文本？"""
+import os
 import sqlite3
 import sys
 
@@ -9,7 +10,9 @@ sys.stdout.reconfigure(encoding="utf-8")
 from memory.services.local_paths import load_settings_from_project
 from memory.services.raw_quote import db_path_from_settings
 
-NS = "qq-505456846-v2"
+NS = (os.environ.get("MEMORY_NAMESPACE")
+      or str(getattr(load_settings_from_project(), "MEMORY_NAMESPACE", ""))
+      or "")
 s = load_settings_from_project()
 con = sqlite3.connect(f"file:{db_path_from_settings(s)}?mode=ro", uri=True)
 

@@ -12,6 +12,7 @@
 从备份库读出那些 quote_id 的行，`INSERT OR IGNORE` 回当前库。
 不动文件，避免 admin 进程的 SQLite 连接出错。
 """
+import os
 import json
 import sqlite3
 import sys
@@ -24,7 +25,9 @@ sys.stdout.reconfigure(encoding="utf-8")
 from memory.services.local_paths import load_settings_from_project
 from memory.services.raw_quote import db_path_from_settings
 
-NS = "qq-505456846-v2"
+NS = (os.environ.get("MEMORY_NAMESPACE")
+      or str(getattr(load_settings_from_project(), "MEMORY_NAMESPACE", ""))
+      or "")
 BACKUP_DIR = "/mnt/e/PycharmProjects/amarantine/backups"
 s = load_settings_from_project()
 base = str(s.WEAVIATE_URL).rstrip("/")

@@ -34,6 +34,7 @@
 
 **有歧义的会被列出来**，不静默决定。
 """
+import os
 import argparse
 import re
 import sqlite3
@@ -53,7 +54,9 @@ from memory.core.speaker import parse_speaker  # noqa: E402
 from memory.services.local_paths import load_settings_from_project  # noqa: E402
 from memory.services.raw_quote import db_path_from_settings  # noqa: E402
 
-NS = "qq-505456846-v2"
+NS = (os.environ.get("MEMORY_NAMESPACE")
+      or str(getattr(load_settings_from_project(), "MEMORY_NAMESPACE", ""))
+      or "")
 GROUP_MARKERS = ("@全体成员", "群公告", "邀请你加入", "群主", "管理员")
 
 

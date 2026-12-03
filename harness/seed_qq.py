@@ -19,12 +19,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from classify_session_kind import (  # noqa: E402
+    authoritative_group_codes,
+    kind_of,
+)
+from memory.core.session_identity import session_identity  # noqa: E402
 from seed_dingtalk import (  # noqa: E402
     collect_roster,
     get_job,
@@ -55,6 +61,10 @@ def main() -> int:
 
     settings = load_settings()
     token = getattr(settings, "ADMIN_TOKEN", "") or ""
+
+    # **权威群号**（spec 079 修正）：语料没写 chat 类型时用它，
+    # 不再靠「发言人数/群特征词」猜 —— 实测猜错过一个。
+    group_codes = authoritative_group_codes()
     if not token and not args.dry_run:
         print("✗ 没配 ADMIN_TOKEN，无法调管理接口")
         return 1
@@ -76,6 +86,27 @@ def main() -> int:
         data = json.loads(path.read_text(encoding="utf-8"))
         cid, title, turns = load_turns(path)
         roster = collect_roster(data)
+
+        # 会话身份：**优先用语料里的 chat 字段，其次权威群列表**
+        _raw_id = re.sub(r"^qq-", "", cid)
+        _declared = str(data.get("chat") or "") if isinstance(data, dict) else ""
+        if _declared == "group":
+            _kind = "g"
+        elif _declared == "c2c":
+            _kind = "p"
+        else:
+            _speakers = {t.get("sender") for t in turns if t.get("sender")}
+            _kind, _why = kind_of(
+                _raw_id, group_codes=group_codes,
+                speakers=len(_speakers),
+                has_group_marker=False,
+            )
+            _kind = "g" if _kind == "g" else "p"
+            if _why.startswith("启发式"):
+                print(f"  ⚠ {_raw_id} 无 chat 字段、也不在群列表 → "
+                      f"按启发式判为 {_kind}（{_why}）")
+        session_key = session_identity("qq", _kind, _raw_id)
+        print(f"  会话身份：{session_key}")
         print("=" * 68)
         print(f"{path.name} | {title} | {len(turns)} 条 | 名册 {len(roster)} 个")
         if not turns:

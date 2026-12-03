@@ -20,6 +20,7 @@
 `cp memory.db` 会漏掉 WAL 里的未 checkpoint 改动，
 拿到的可能是**旧版本**（这次就踩了：备份里 session 还是旧格式）。
 """
+import os
 import json
 import sqlite3
 import sys
@@ -32,7 +33,9 @@ sys.stdout.reconfigure(encoding="utf-8")
 from memory.services.local_paths import load_settings_from_project
 from memory.services.raw_quote import db_path_from_settings
 
-NS = "qq-505456846-v2"
+NS = (os.environ.get("MEMORY_NAMESPACE")
+      or str(getattr(load_settings_from_project(), "MEMORY_NAMESPACE", ""))
+      or "")
 s = load_settings_from_project()
 base = str(s.WEAVIATE_URL).rstrip("/")
 

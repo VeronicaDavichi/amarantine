@@ -158,7 +158,7 @@ console.log(`时间窗: ${new Date(sinceEpoch * 1000).toISOString()} → ${new D
         }
         messages.sort((a, b) => Number(b.timestamp) - Number(a.timestamp));
         messages.length = Math.min(messages.length, args.perGroupLimit);
-        const corpus = toCorpus(messages, { cid: `qq-${g.qq}`, title: g.name ?? `QQ群 ${g.qq}` });
+        const corpus = toCorpus(messages, { cid: `qq-${g.qq}`, title: g.name ?? `QQ群 ${g.qq}`, chat: "group" });
         const file = `${args.outDir}/qq-${g.qq}.json`;
         writeFileSync(file, JSON.stringify(corpus, null, 2), "utf8");
         summary.push({
@@ -203,6 +203,7 @@ console.log(`时间窗: ${new Date(sinceEpoch * 1000).toISOString()} → ${new D
         const corpus = toCorpus(msgs, {
           cid: `group_${gid}`,
           title: names.get(gid) ?? `QQ群 ${gid}`,
+          chat: "group",
         });
         const file = `${args.outDir}/qq-${gid}.json`;
         writeFileSync(file, JSON.stringify(corpus, null, 2), "utf8");
@@ -244,6 +245,7 @@ console.log(`时间窗: ${new Date(sinceEpoch * 1000).toISOString()} → ${new D
     const corpus = toCorpus(messages, {
       cid: args.c2c ? "c2c" : `group_${args.group}`,
       title: args.c2c ? "QQ 私聊" : `QQ 群 ${args.group}`,
+      chat: args.c2c ? "c2c" : "group",
     });
 
     if (!args.out) {
@@ -266,7 +268,7 @@ console.log(`时间窗: ${new Date(sinceEpoch * 1000).toISOString()} → ${new D
 }
 
 /** mcp-qq 的消息 → seed 脚本的 corpus 格式（与 seed_dingtalk 同构）。 */
-function toCorpus(messages, { cid, title }) {
+function toCorpus(messages, { cid, title, chat }) {
   const out = [];
   const roster = new Set();
   // 默认按最新优先拉取；写盘前统一按时间正序，导入侧不用关心来源顺序
@@ -301,7 +303,12 @@ function toCorpus(messages, { cid, title }) {
       sender_name: m.senderName ?? null,
     });
   }
-  return { cid, title, messages: out, _roster: [...roster] };
+  // **必须记录 chat 类型**（spec 079 修正）：
+  // 能力层有 `chat: "group" | "c2c"`，但原来没写进产物 ——
+  // 下游 `seed_qq.py` 拿不到就只能靠「发言人数/群特征词」猜，
+  // 实测猜错了一个（758463179 是群，被判成单聊）。
+  // `"group"` / `"c2c"`，未知时 `null`（下游会告警）。
+  return { cid, title, chat: chat ?? null, messages: out, _roster: [...roster] };
 }
 
 await main();
