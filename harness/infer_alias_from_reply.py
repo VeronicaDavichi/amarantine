@@ -50,13 +50,27 @@ def load_messages(path: str) -> list[dict]:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--corpus", required=True, help="导出的语料 JSON")
+    ap.add_argument("--corpus", required=True, nargs="+",
+                    help="导出的语料 JSON（可多个，会合并；同一会话跨群按 msg_id 去重）")
     ap.add_argument("--min-evidence", type=int, default=2)
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--namespace", default="")
+    ap.add_argument(
+        "--no-verify", action="store_true",
+        help="不做 LLM 昵称复核（默认做：规则只能保证形状，保证不了语义）",
+    )
     args = ap.parse_args()
 
-    msgs = load_messages(args.corpus)
+    msgs: list[dict] = []
+    seen_ids: set[str] = set()
+    for path in args.corpus:
+        for m in load_messages(path):
+            mid = m.get("msg_id")
+            if mid and str(mid) in seen_ids:
+                continue
+            if mid:
+                seen_ids.add(str(mid))
+            msgs.append(m)
     with_reply = sum(1 for m in msgs if m.get("reply_to"))
     print(f"消息 {len(msgs)} 条，其中带引用 {with_reply} 条"
           f"（{with_reply / max(1, len(msgs)):.1%}）")
@@ -68,7 +82,26 @@ def main() -> int:
     evidence = collect_evidence(msgs)
     print(f"提取到证据 {len(evidence)} 条")
 
-    claims, candidates = build_claims(evidence, min_evidence=args.min_evidence)
+    # **LLM 复核**：规则层只能保证「形状像名字」，保证不了「语义是人名」。
+    # 实测三条过了同样规则检查的候选：
+    #   乌角鲨 ✅ 真昵称 / 高度近视 ❌ 词组 / emmm ❌ 语气词
+    if evidence and not args.no_verify:
+        from memory.services.alias_reply_verify import verify_candidates
+        from memory.services.local_paths import load_settings_from_project
+
+        aliases = sorted({e.alias for e in evidence})
+        flags = verify_candidates(aliases, load_settings_from_project())
+        keep = {a for a, ok in zip(aliases, flags) if ok is True}
+        dropped = [(a, ok) for a, ok in zip(aliases, flags) if ok is not True]
+        print(f"昵称复核：保留 {len(keep)}/{len(aliases)}")
+        for a, ok in dropped:
+            why = "未复核(LLM 失败)" if ok is None else "不像昵称"
+            print(f"  剔除 {a!r}  —— {why}")
+        evidence = [e for e in evidence if e.alias in keep]
+        print(f"复核后证据 {len(evidence)} 条")
+
+    claims, candidates = build_claims(
+        evidence, min_evidence=args.min_evidence, messages=msgs)
 
     print()
     print("=" * 76)

@@ -107,6 +107,28 @@ NON_NAME_PREFIXES: tuple[str, ...] = (
 #: 称呼后面的句读
 VOCATIVE_SEPS = "。，！？、：:,\n"
 
+#: 单字感叹词 —— 永远不是人名。
+#: 实测 `哇，那大佬能看看仓库链接吗` 会被误当称呼。
+INTERJECTIONS = frozenset("哇啊哦嗯喂欸嘿哈呀诶哎唉噢喔咦唔哼呵嘎呗呐咧咯嘞")
+
+#: 候选里出现这些字 → 是动词短语不是名字。
+#: 实测 `写代码，这我熟。` 里的「写代码」。
+VERB_CHARS = frozenset(
+    "写做看想要用拿放跑走坐吃喝说笑骂打听叫问找卖给送帮带开闭念读"
+    "习练修改删增查试弄搞干"
+)
+
+#: 候选在语料里的消息级出现率超过这个值 → 当普通词拒掉。
+#:
+#: 名字是低频的；`高度近视` / `emmm` 这类会大量出现。
+MAX_DF_RATIO = 0.02
+
+#: 被引用的句子最多这么长才可能是「呼语」。
+#: 呼语开头的句子通常不长，但**不能太严** —— 实测真实案例
+#: `乌角鲨，你现在还有想伤害自己的念头吗`（18 字）被 16 字门槛误杀。
+#: 精度靠「句首 + 紧跟句读 + 动词/感叹词黑名单」保证，不靠长度。
+MAX_QUOTED_LEN = 30
+
 
 @dataclass(frozen=True)
 class ReplyEvidence:
@@ -173,6 +195,12 @@ def _looks_like_name(cand: str) -> bool:
         return False
     if any(cand.startswith(p) for p in NON_NAME_PREFIXES):
         return False
+    # 单字感叹词（`哇`/`啊`/`哦`）永远不是人名
+    if len(cand) == 1 and cand in INTERJECTIONS:
+        return False
+    # 多字候选含动词字 → 动词短语（`写代码`/`想吃鱼`）
+    if len(cand) >= 2 and any(ch in VERB_CHARS for ch in cand):
+        return False
     # **中文候选限 4 字**。昵称很少超过 4 个汉字，而 5–6 字几乎都是
     # 句子片段 —— 实测漏过一个 `肘击听着疼，不过我这尾巴挺硬`。
     if all("\u4e00" <= ch <= "\u9fff" for ch in cand) and len(cand) > 4:
@@ -234,7 +262,12 @@ def collect_evidence(
         if caller and caller == replier:
             continue
 
-        cand = extract_vocative(_body(quoted_text))
+        # **被引用的必须是短呼语**：长句开头的词不是称呼。
+        # 实测 `哇，那大佬能看看仓库链接吗`（13 字）开头的「哇」被误判。
+        quoted_body = _body(quoted_text).strip()
+        if len(quoted_body) > MAX_QUOTED_LEN:
+            continue
+        cand = extract_vocative(quoted_body)
         if not cand:
             continue
         # 称呼不能是回应者自己的名字（那是直呼其名，不是别名）
@@ -251,6 +284,21 @@ def collect_evidence(
             quoted_text=quoted_text[:120],
             ts=str(m.get("ts") or ""),
         ))
+    return out
+
+
+def document_frequency(candidates: set[str],
+                       messages: list[dict]) -> dict[str, int]:
+    """统计每个候选在多少条消息里出现过（消息级 DF）。"""
+    text_lower = "\n\x00\n".join(
+        str(m.get("text") or "") for m in messages).lower()
+    if not text_lower:
+        return {c: 0 for c in candidates}
+    chunks = text_lower.split("\n\x00\n")
+    out: dict[str, int] = {}
+    for c in candidates:
+        cl = c.lower()
+        out[c] = sum(1 for ch in chunks if cl in ch)
     return out
 
 
@@ -276,6 +324,8 @@ def build_claims(
     evidence: list[ReplyEvidence],
     *,
     min_evidence: int = 2,
+    messages: list[dict] | None = None,
+    max_df_ratio: float = MAX_DF_RATIO,
 ) -> tuple[list[AliasClaim], list[dict]]:
     """聚合证据 → 别名声明。
 
@@ -295,10 +345,30 @@ def build_claims(
     for e in evidence:
         grouped[(e.alias, e.canonical)].append(e)
 
+    # 常见词过滤：名字是低频的，`高度近视`/`emmm` 会大量出现
+    dfs: dict[str, int] = {}
+    total_msgs = len(messages or [])
+    if messages:
+        dfs = document_frequency({a for a, _c in grouped}, messages)
+
     claims: list[AliasClaim] = []
     candidates: list[dict] = []
     for (alias, canonical), items in grouped.items():
         n = len(items)
+        # **词频过高 → 普通词，不是名字**
+        if total_msgs and dfs.get(alias, 0) / total_msgs > max_df_ratio:
+            candidates.append({
+                "alias": alias,
+                "canonical": canonical,
+                "evidence_count": n,
+                "confidence": round(confidence_for(n), 3),
+                "label": None,
+                "reason": "too_common",
+                "df_ratio": round(dfs.get(alias, 0) / total_msgs, 4),
+                "samples": [{"ts": x.ts, "caller": x.caller,
+                             "quoted": x.quoted_text} for x in items[:3]],
+            })
+            continue
         conf = confidence_for(n)
         label = label_for(conf)
         if n < min_evidence or label is None:
