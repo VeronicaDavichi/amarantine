@@ -56,6 +56,14 @@ def main() -> int:
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--namespace", default="")
     ap.add_argument(
+        "--record", action="store_true",
+        help="把本次证据写进累积表（按 msg_id 去重，重跑不会虚增计数）",
+    )
+    ap.add_argument(
+        "--no-store", action="store_true",
+        help="只算本次扫描结果，不读也不写累积表",
+    )
+    ap.add_argument(
         "--no-verify", action="store_true",
         help="不做 LLM 昵称复核（默认做：规则只能保证形状，保证不了语义）",
     )
@@ -80,7 +88,39 @@ def main() -> int:
         return 1
 
     evidence = collect_evidence(msgs)
-    print(f"提取到证据 {len(evidence)} 条")
+    print(f"本次提取到「引用回应」证据 {len(evidence)} 条")
+
+    # **@+紧邻称呼**（用户给的 100% 判据）：强信号，单独统计
+    from memory.core.alias_from_reply import collect_mention_evidence
+
+    mention_ev = collect_mention_evidence(msgs)
+    print(f"本次提取到「@+称呼」证据 {len(mention_ev)} 条")
+    evidence = evidence + mention_ev
+
+    # ---- 累积表（spec 080 的关键）：证据必须跨次累积 ----
+    # 用户的设计是「反复触发才拉高」，所以同一条消息只能算一次。
+    store = None
+    if not args.no_store and args.namespace:
+        from memory.services.alias_reply_store import AliasReplyStore
+
+        store = AliasReplyStore.from_settings()
+        if args.record:
+            added = store.record(args.namespace, evidence)
+            print(f"写入累积表：新增 {added} 条（重复的会被忽略）")
+        total = store.total(args.namespace)
+        print(f"累积表已有 {total} 条证据")
+        # 报告改成读累积表 —— 否则跨次运行永远是「1 次」
+        accumulated = store.pairs(args.namespace)
+        if accumulated:
+            evidence = []
+            for pair in accumulated:
+                evidence.extend(
+                    store.evidence_for(args.namespace, pair.alias,
+                                       pair.canonical))
+            print(f"按累积表重建证据 {len(evidence)} 条"
+                  f"（{len(accumulated)} 组）")
+    elif args.record:
+        print("✗ --record 需要同时给 --namespace")
 
     # **LLM 复核**：规则层只能保证「形状像名字」，保证不了「语义是人名」。
     # 实测三条过了同样规则检查的候选：

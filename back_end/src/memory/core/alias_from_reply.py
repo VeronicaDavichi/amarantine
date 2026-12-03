@@ -79,7 +79,14 @@ from memory.models.event_card import (
 
 logger = logging.getLogger("memory.alias_from_reply")
 
-#: 单次触发时的初始置信度。**低于 `uncertain` 的 0.4**，
+#: 各来源的单次触发先验。
+#:
+#: `mention` 取 0.7：用户认定「@账号 + 紧邻称呼」是 100% 别名，
+#: 但实测整体仍有噪声（`@Ling 先生`/`@美丽的怪物 草`），且正则可能切错。
+#: 曲线：n=1 → 0.700 uncertain / n=2 → 0.785 / n=3 → 0.846 probable。
+PRIORS: dict[str, float] = {"reply": 0.25, "mention": 0.70}
+
+#: 单次触发时的初始置信度（`reply` 来源，向后兼容）。**低于 `uncertain` 的 0.4**，
 #: 意思是「第 1 次只记候选，不建边」——用户要求「置信度不要太高」。
 PRIOR_CONFIDENCE = 0.25
 
@@ -144,6 +151,79 @@ class ReplyEvidence:
     quoted_text: str
     #: 回应时间
     ts: str
+    #: 证据来源：`reply`（引用回应）/ `mention`（@+紧邻称呼）。
+    #: 两者先验不同 —— @+称呼是显式绑定，比引用回应强得多。
+    source: str = "reply"
+    #: 触发这条证据的消息 id。**去重键** —— 同一消息重复记录不算新触发，
+    #: 否则重跑脚本就会把「第 1 次」刷成「第 10 次」。
+    msg_id: str = ""
+
+
+#: 尊称/称谓 —— 不是别名（`@Ling 先生`）
+TITLES = frozenset({
+    "先生", "女士", "小姐", "老师", "老板", "大佬", "老大", "兄弟", "姐妹",
+    "姐姐", "哥哥", "妹妹", "弟弟", "阿姨", "叔叔", "师傅", "师父", "群主",
+    "管理", "管理员", "馆长", "园长", "哥们", "老哥", "老姐", "亲",
+})
+
+#: 网络语/语气词 —— 不是别名（`@美丽的怪物 草`）
+SLANG = frozenset({
+    "草", "靠", "卧槽", "我超", "离谱", "好家伙", "绝了", "笑死", "牛啊",
+    "牛批", "厉害", "行吧", "算了", "确实", "真的", "假的", "哈哈", "嗯嗯",
+})
+
+#: `@账号` 后面必须跟空白，再紧跟「称呼 + 句读」。
+#:
+#: **必须有空白**：否则贪心匹配会回溯，把 `@乌角鲨邀请您加入大群` 切成
+#: `@乌角鲨邀请您加入大` + 称呼 `群`（实测踩过）。
+_MENTION_VOCATIVE_RE = None  # 延迟编译，见 _mention_re()
+
+
+def _mention_re():
+    global _MENTION_VOCATIVE_RE
+    if _MENTION_VOCATIVE_RE is None:
+        import re as _re
+        _MENTION_VOCATIVE_RE = _re.compile(
+            r"@([^\s@，。！？:：]{1,24})"      # @账号（不含空白/标点）
+            r"[\s\u3000]+"                  # **必须有空白**
+            r"([\u4e00-\u9fa5A-Za-z0-9_]{1,6})"   # 紧邻的称呼
+            r"\s*[，。！？,]"                      # 后面是句读
+        )
+    return _MENTION_VOCATIVE_RE
+
+
+def extract_mention_aliases(text: str) -> list[tuple[str, str]]:
+    """从一条消息里抽「@账号 + 紧邻称呼」对。
+
+    Args:
+        text: 消息正文（可含 `说话人：` 前缀，会被忽略）。
+
+    Returns:
+        `[(at_name, alias), ...]`。**可能为空**。
+
+    Examples:
+        >>> extract_mention_aliases("@Valhalla 加雷斯，看看你的")
+        [('Valhalla', '加雷斯')]
+        >>> extract_mention_aliases("@Ling 先生，你来了")
+        []
+    """
+    body = _body(text)
+    out: list[tuple[str, str]] = []
+    for mt in _mention_re().finditer(body):
+        at_name = mt.group(1).strip()
+        voc = mt.group(2).strip()
+        if not at_name or not voc or at_name == voc:
+            continue
+        # 尊称/网络语不是别名
+        if voc in TITLES or voc in SLANG:
+            continue
+        if not _looks_like_name(voc):
+            continue
+        # @名里已经包含这个称呼 → 是同名截断，不是别名
+        if voc in at_name:
+            continue
+        out.append((at_name, voc))
+    return out
 
 
 def extract_vocative(text: str) -> str | None:
@@ -283,7 +363,43 @@ def collect_evidence(
             caller=caller,
             quoted_text=quoted_text[:120],
             ts=str(m.get("ts") or ""),
+            msg_id=str(m.get("msg_id") or ""),
         ))
+    return out
+
+
+def collect_mention_evidence(messages: list[dict]) -> list[ReplyEvidence]:
+    """收集「@账号 + 紧邻称呼」证据（强信号）。
+
+    与 `collect_evidence`（引用回应）并列，但 `source="mention"`、
+    先验更高。
+
+    Args:
+        messages: 每条含 `msg_id` / `ts` / `sender` / `text`。
+
+    Returns:
+        证据列表；`canonical` 记为 **@ 的账号名**（这是显式绑定的一半）。
+    """
+    out: list[ReplyEvidence] = []
+    for m in messages:
+        text = str(m.get("text") or "")
+        if "@" not in text:
+            continue
+        pairs = extract_mention_aliases(text)
+        if not pairs:
+            continue
+        sender = str(m.get("sender") or "").strip()
+        for at_name, alias in pairs:
+            # 自己 @ 自己还用别的名字叫 = 自陈别名，也算
+            out.append(ReplyEvidence(
+                alias=alias,
+                canonical=at_name,
+                caller=sender,
+                quoted_text=text[:120],
+                ts=str(m.get("ts") or ""),
+                source="mention",
+                msg_id=str(m.get("msg_id") or ""),
+            ))
     return out
 
 
@@ -302,9 +418,21 @@ def document_frequency(candidates: set[str],
     return out
 
 
-def confidence_for(n: int) -> float:
-    """n 次触发后的置信度（`n>=1`）。"""
-    return saturating_confidence(PRIOR_CONFIDENCE, max(1, int(n)), TAU)
+def confidence_for(n: int, prior: float = PRIOR_CONFIDENCE) -> float:
+    """n 次触发后的置信度（`n>=1`）。
+
+    Args:
+        n: 触发次数。
+        prior: 该来源的单次先验（见 `PRIORS`）。
+    """
+    return saturating_confidence(prior, max(1, int(n)), TAU)
+
+
+def prior_for(sources: set[str]) -> float:
+    """一组证据里取**最强的先验**（mention 压过 reply）。"""
+    if not sources:
+        return PRIOR_CONFIDENCE
+    return max(PRIORS.get(x, PRIOR_CONFIDENCE) for x in sources)
 
 
 def label_for(conf: float) -> str | None:
@@ -355,13 +483,14 @@ def build_claims(
     candidates: list[dict] = []
     for (alias, canonical), items in grouped.items():
         n = len(items)
+        prior = prior_for({x.source for x in items})
         # **词频过高 → 普通词，不是名字**
         if total_msgs and dfs.get(alias, 0) / total_msgs > max_df_ratio:
             candidates.append({
                 "alias": alias,
                 "canonical": canonical,
                 "evidence_count": n,
-                "confidence": round(confidence_for(n), 3),
+                "confidence": round(confidence_for(n, prior), 3),
                 "label": None,
                 "reason": "too_common",
                 "df_ratio": round(dfs.get(alias, 0) / total_msgs, 4),
@@ -369,7 +498,7 @@ def build_claims(
                              "quoted": x.quoted_text} for x in items[:3]],
             })
             continue
-        conf = confidence_for(n)
+        conf = confidence_for(n, prior)
         label = label_for(conf)
         if n < min_evidence or label is None:
             candidates.append({
