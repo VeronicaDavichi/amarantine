@@ -402,17 +402,39 @@ class RawQuoteStore:
         按 ts 倒序取最近 `limit` 条，再翻回时间正序（提示词里要从旧到新）。
         `before_ts` 排除本次批次自己的消息 —— 否则会拿未来当上文。
         """
+        # **按 (ts, text) 去重**（spec 079）。
+        #
+        # 反复摄取（不同 source / 不同会话名）会让同一条消息存多行，
+        # 各带不同 `quote_id`。这些行**每一行都被某张卡引用**，
+        # 删了会让卡片 `raw_quote_ids` 悬空 —— 所以只能查询时去重。
+        #
+        # 去重键用 `(ts, text)` 而不是 `text`：同一句话在不同时间说两次
+        # 是真实重复（刷屏），不该合并；只有 (ts, text) 全同才是多副本。
+        #
+        # **多取一些再截断**：去重后条数会变少，先按 limit 取会因为
+        # 重复行占位而拿不够。多取 4 倍作为补偿。
         sql = "SELECT text, ts FROM raw_quote WHERE namespace = ? AND session_id = ?"
         args: list[Any] = [namespace, session_id]
         if before_ts:
             sql += " AND ts < ?"
             args.append(before_ts)
         sql += " ORDER BY ts DESC LIMIT ?"
-        args.append(int(limit))
+        args.append(int(limit) * 4)
         with self._connect() as conn:
             rows = [dict(r) for r in conn.execute(sql, args)]
-        rows.reverse()
-        return rows
+
+        seen: set[tuple[Any, Any]] = set()
+        deduped: list[dict[str, Any]] = []
+        for r in rows:
+            key = (r.get("ts"), r.get("text"))
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append(r)
+            if len(deduped) >= int(limit):
+                break
+        deduped.reverse()
+        return deduped
 
 
 def _row_to_quote(row: sqlite3.Row) -> RawQuote:

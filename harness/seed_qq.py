@@ -94,16 +94,23 @@ def main() -> int:
             print(f"  切窗：{len(batches)} 批 × ≤{args.window} 条")
 
         for bi, batch in enumerate(batches, 1):
-            # 切窗后每批是独立会话：cid 加 #wN，dedupe_key 才不会互相顶掉
-            bcid = cid if len(batches) == 1 else f"{cid}#w{bi}"
+            # **session_id 不再带窗口后缀**（spec 079）。
+            #
+            # 原来 `bcid = f"{cid}#w{bi}"` 是为了让 dedupe_key 唯一，
+            # 但它同时改了 session_id → 同一个群被切成 13 个「会话」，
+            # `recent_for_session` 在窗口边界处看不到上一批消息。
+            #
+            # 现在：会话身份固定 `qq-g-<群号>`，批次只进 dedupe_key。
             resp = post_ingest(
                 args.base_url,
                 token,
                 args.namespace,
-                bcid,
+                cid,                    # 会话身份（不带窗口）
                 batch,
                 suffix=args.suffix,
                 roster=roster,
+                session_key=session_key,
+                batch_tag=f"w{bi}" if len(batches) > 1 else "all",
                 source="qq",
                 key_prefix="qq",
             )

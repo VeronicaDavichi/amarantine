@@ -196,6 +196,13 @@ def post_ingest(
     *,
     source: str = "dingtalk",
     key_prefix: str = "dt",
+    #: 会话身份（`qq-g-485490399`）。**与批次无关** —— 同一会话的所有批次
+    #: 都用同一个值，这样 `recent_for_session` 才能看到全部前文。
+    #:
+    #: 为空时退回 `cid`（旧行为），便于渐进迁移。
+    session_key: str | None = None,
+    #: 批次标记（窗口序号 / 时间范围）。**只进 dedupe_key，不进 session_id**。
+    batch_tag: str | None = None,
 ) -> dict:
     ts_values = [t["ts"] for t in turns if t.get("ts")]
     window = f"{min(ts_values)[:10]}:{max(ts_values)[:10]}" if ts_values else "now"
@@ -207,13 +214,21 @@ def post_ingest(
     # 这暴露了一个设计问题：**IngestJobStore 对 failed job 也做幂等**，
     # 于是失败了必须换 key 才能重跑。理想行为应该是「failed 允许覆盖」，
     # 但那要改 core 逻辑，超出本次范围 —— 先记在 spec 的 Notes 里。
-    dedupe_key = f"{key_prefix}:{cid}:{window}"
+    # **dedupe_key 与 session_id 是两个东西**（spec 079）：
+    # - dedupe_key 要唯一到「这一批」，否则重跑会被当成重复
+    # - session_id 是会话身份，同一会话的所有批次必须相同
+    #
+    # 原来两者混用（把 `#wN` 拼进 session_id），导致同一群被切成 13 个会话，
+    # 跨窗口拿不到上文。
+    _tag = batch_tag if batch_tag else window
+    dedupe_key = f"{key_prefix}:{cid}:{_tag}"
     if suffix:
         dedupe_key += f":{suffix}"
 
+    _session = session_key or cid
     body = {
         "source": source,
-        "session_id": cid,
+        "session_id": _session,
         "dedupe_key": dedupe_key,
         "turns": turns,
         "namespace": namespace,
