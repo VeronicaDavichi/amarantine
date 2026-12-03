@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""查：`qq-505456846-v2` 里为什么有 100b-app 这类**开发会话**的卡？
+"""查：`qq-10000000001-v2` 里为什么有 100b-app 这类**开发会话**的卡？
 
 ## 疑点
 
@@ -24,7 +24,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 from memory.services.local_paths import load_settings_from_project
 
 s = load_settings_from_project()
-NS = os.environ.get("MEMORY_NAMESPACE") or "qq-505456846-v2"
+NS = os.environ.get("MEMORY_NAMESPACE") or "qq-10000000001-v2"
 base = str(s.WEAVIATE_URL).rstrip("/")
 
 

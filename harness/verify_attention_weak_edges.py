@@ -63,7 +63,7 @@ for a in rows:
 
 print("\n  其它域：")
 d = cy("RETURN 1 AS ok")
-for ns in ("qq-505456846", "njzq-dingtalk"):
+for ns in ("qq-10000000001", "njzq-dingtalk"):
     try:
         print(f"    {ns}: {len(store.list_all(ns))} 条")
     except Exception as exc:  # noqa: BLE001

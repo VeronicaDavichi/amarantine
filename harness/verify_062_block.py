@@ -16,6 +16,7 @@ namespace `qq-10000000001-v2`，人名「海嗣」（图上 137 张卡）。
 
 from __future__ import annotations
 
+import os
 import json
 import pathlib
 import sys
@@ -29,7 +30,12 @@ from memory.services.local_paths import load_settings_from_project  # noqa: E402
 from memory.services.recall import recall  # noqa: E402
 from memory.services.weaviate_store import WeaviateStore  # noqa: E402
 
-NS = "qq-10000000001-v2"
+# namespace 从环境/配置取（**不要硬编码占位符**）。
+# `qq-10000000001-v2` 是脱敏假名，用它查询永远返回 0，
+# 看起来像「数据没写进去」——这个坑犯过多次（见 spec 073/075 记录）。
+NS = os.environ.get("MEMORY_NAMESPACE") or str(
+    getattr(load_settings_from_project(), "MEMORY_NAMESPACE", "")) \
+    or "qq-10000000001-v2"
 TARGET = "海嗣"
 QUERIES = ["海嗣最近怎么样", "关于海嗣的事", "上厕所不冲厕所", "猫猫糕"]
 

@@ -21,7 +21,7 @@ SAMPLES = [
     "塔子兔发了一张图片",
 ]
 
-for base in ("http://172.20.192.1:3101", "http://172.20.192.1:3001"):
+for base in ("http://198.51.100.1:3101", "http://198.51.100.1:3001"):
     print(f"\n=== 试 {base} ===")
     try:
         cfg = s.model_copy(update={"LLM_BASE_URL": base})

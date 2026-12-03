@@ -44,7 +44,7 @@ sys.path.insert(0, "/mnt/e/PycharmProjects/amarantine/back_end/src")
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="回填 Weaviate 的 actions 字段")
-    ap.add_argument("--namespace", default="qq-505456846-v2")
+    ap.add_argument("--namespace", default="qq-10000000001-v2")
     ap.add_argument("--limit", type=int, default=0, help="只处理前 N 张（调试）")
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--force", action="store_true",
@@ -69,7 +69,7 @@ def main() -> int:
 
     cfg = copy.copy(s)
     base_url = s.LLM_BASE_URL
-    for cand in ("http://172.20.192.1:3101", str(base_url)):
+    for cand in ("http://198.51.100.1:3101", str(base_url)):
         pass
     object.__setattr__(cfg, "LLM_BASE_URL", base_url)
 

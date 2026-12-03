@@ -3,7 +3,7 @@
 
 ## 现状
 
-`qq-505456846-v2` 里 1799 张卡：
+`qq-10000000001-v2` 里 1799 张卡：
 - 1793 张来自 `qq-485490399#w*`（目标群）
 - **6 张 `session_id=None`** —— 开发会话（100b-app）误写进来的
 
@@ -27,7 +27,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 from memory.services.local_paths import load_settings_from_project
 from memory.services.weaviate_store import COLLECTION
 
-NS = os.environ.get("MEMORY_NAMESPACE") or "qq-505456846-v2"
+NS = os.environ.get("MEMORY_NAMESPACE") or "qq-10000000001-v2"
 s = load_settings_from_project()
 base = str(s.WEAVIATE_URL).rstrip("/")
 BACKUPS = Path("/mnt/e/PycharmProjects/amarantine/backups")

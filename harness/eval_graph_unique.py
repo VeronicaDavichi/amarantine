@@ -25,6 +25,7 @@ vector/bm25/raw_text 重叠。重叠部分**不产生价值**（那些卡本来�
 """
 from __future__ import annotations
 
+import os
 import pathlib
 import statistics
 import sys
@@ -37,7 +38,12 @@ from memory.services.labeler import bootstrap_dictionary, extract_entities  # no
 from memory.services.local_paths import load_settings_from_project  # noqa: E402
 from memory.services.recall import recall  # noqa: E402
 
-NS = "qq-505456846-v2"
+# namespace 从环境/配置取（**不要硬编码占位符**）。
+# `qq-10000000001-v2` 是脱敏假名，用它查询永远返回 0，
+# 看起来像「数据没写进去」——这个坑犯过多次（见 spec 073/075 记录）。
+NS = os.environ.get("MEMORY_NAMESPACE") or str(
+    getattr(load_settings_from_project(), "MEMORY_NAMESPACE", "")) \
+    or "qq-10000000001-v2"
 DB = pathlib.Path("/mnt/e/PycharmProjects/amarantine/back_end/data/memory.db")
 
 

@@ -74,7 +74,7 @@ print("=" * 66)
 from memory.services.labeler import bootstrap_dictionary  # noqa: E402
 from memory.services.recall import recall  # noqa: E402
 
-ns = "qq-505456846-v2"
+ns = "qq-10000000001-v2"
 bootstrap_dictionary(ns, s)
 for nd in (True,):
     r = recall("便携式在忙什么", namespace=ns, settings=s, need_detail=nd)

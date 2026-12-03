@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
 import sys
@@ -16,7 +17,12 @@ sys.stdout.reconfigure(encoding="utf-8")
 from memory.services.local_paths import load_settings_from_project  # noqa: E402
 from memory.services.raw_quote import db_path_from_settings  # noqa: E402
 
-NS = "qq-10000000001-v2"
+# namespace 从环境/配置取（**不要硬编码占位符**）。
+# `qq-10000000001-v2` 是脱敏假名，用它查询永远返回 0，
+# 看起来像「数据没写进去」——这个坑犯过多次（见 spec 073/075 记录）。
+NS = os.environ.get("MEMORY_NAMESPACE") or str(
+    getattr(load_settings_from_project(), "MEMORY_NAMESPACE", "")) \
+    or "qq-10000000001-v2"
 IMG_RE = re.compile(r"\[图片\]\s*[A-Za-z0-9]{16,64}\.(?:png|jpg|jpeg|gif|webp)", re.I)
 OTHER_MEDIA = re.compile(r"\[(表情|视频|动画表情|语音|文件|链接)\]")
 

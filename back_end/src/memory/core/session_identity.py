@@ -3,7 +3,7 @@
 ## 用户的要求
 
 > 身份按照 平台-群/人标记-群号/人号 的结构来命名
-> 如 `qq-p-505456846`、`qq-g-485490399`，用这样的方式，可以看到前文导入/说的语句
+> 如 `qq-p-10000000001`、`qq-g-485490399`，用这样的方式，可以看到前文导入/说的语句
 
 ## 为什么必须这样
 
@@ -48,7 +48,7 @@ _recent_cards(namespace, session_id, ...)                  # merge_into 判断
   id:       群号 / 对方账号
 ```
 
-例：`qq-g-485490399`、`qq-p-505456846`、`dingtalk-g-cidXXXX`。
+例：`qq-g-485490399`、`qq-p-10000000001`、`dingtalk-g-cidXXXX`。
 
 ## 与 dedupe_key 的关系
 
@@ -116,8 +116,8 @@ def session_identity(platform: str, kind: str, raw_id: str) -> str:
     Examples:
         >>> session_identity("qq", "g", "485490399")
         'qq-g-485490399'
-        >>> session_identity("qq", "p", "505456846")
-        'qq-p-505456846'
+        >>> session_identity("qq", "p", "10000000001")
+        'qq-p-10000000001'
     """
     plat = str(platform or "").strip().lower()
     k = str(kind or "").strip().lower()

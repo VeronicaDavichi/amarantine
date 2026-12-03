@@ -271,7 +271,7 @@ def build_report(edges: list[dict], namespace: str) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--namespace", default="qq-505456846-v2")
+    ap.add_argument("--namespace", default="qq-10000000001-v2")
     ap.add_argument("--out", default="docs/satellite-dedup-review.md")
     args = ap.parse_args()
 

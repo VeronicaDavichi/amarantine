@@ -25,7 +25,7 @@ def gql(q):
 
 
 print("=== 1) 各 namespace 卡片数 ===")
-for ns in (WRONG, "qq-505456846-v2", "qq-505456846"):
+for ns in (WRONG, "qq-10000000001-v2", "qq-10000000001"):
     q = ('{ Aggregate { ' + COLLECTION
          + '(where: {path:["namespace"], operator: Equal, valueText: "'
            + ns + '"}) { meta { count } } } }')
@@ -61,7 +61,7 @@ print(f"  原文 {n_before} 条 → 删除 {cur.rowcount} 条")
 con.close()
 
 print("\n=== 4) 确认目标域仍为空（等重灌）===")
-for ns in ("qq-505456846-v2",):
+for ns in ("qq-10000000001-v2",):
     q = ('{ Aggregate { ' + COLLECTION
          + '(where: {path:["namespace"], operator: Equal, valueText: "'
            + ns + '"}) { meta { count } } } }')

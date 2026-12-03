@@ -3,6 +3,7 @@
 
 严格按【验证】约定：编号步骤 + 每步真实返回 + 术语来源标注。
 """
+import os
 import base64
 import json
 import sqlite3
@@ -15,7 +16,12 @@ sys.stdout.reconfigure(encoding="utf-8")
 from memory.services.labeler import bootstrap_dictionary
 from memory.services.local_paths import load_settings_from_project
 
-NS = "qq-505456846-v2"
+# namespace 从环境/配置取（**不要硬编码占位符**）。
+# `qq-10000000001-v2` 是脱敏假名，用它查询永远返回 0，
+# 看起来像「数据没写进去」——这个坑犯过多次（见 spec 073/075 记录）。
+NS = os.environ.get("MEMORY_NAMESPACE") or str(
+    getattr(load_settings_from_project(), "MEMORY_NAMESPACE", "")) \
+    or "qq-10000000001-v2"
 s = load_settings_from_project()
 NEO = "http://127.0.0.1:7474/db/neo4j/tx/commit"
 WBASE = str(s.WEAVIATE_URL).rstrip("/")

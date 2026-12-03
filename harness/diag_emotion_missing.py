@@ -21,7 +21,7 @@ from memory.services.local_paths import load_settings_from_project
 from memory.services.weaviate_store import COLLECTION
 
 s = load_settings_from_project()
-NS = os.environ.get("MEMORY_NAMESPACE") or "qq-505456846-v2"
+NS = os.environ.get("MEMORY_NAMESPACE") or "qq-10000000001-v2"
 base = str(s.WEAVIATE_URL).rstrip("/")
 
 

@@ -24,7 +24,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--namespace", default="qq-505456846-v2")
+    ap.add_argument("--namespace", default="qq-10000000001-v2")
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--limit", type=int, default=0)
     args = ap.parse_args()

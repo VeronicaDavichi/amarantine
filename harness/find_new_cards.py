@@ -44,7 +44,7 @@ def get_all(ns):
     return rows
 
 
-for ns in ("qq-505456846-v2",):
+for ns in ("qq-10000000001-v2",):
     rows = get_all(ns)
     print(f"{ns}：{len(rows)} 张")
     by_ing = Counter(str(r.get("ingested_at"))[:16] for r in rows)

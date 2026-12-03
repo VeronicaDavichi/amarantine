@@ -11,7 +11,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 from memory.services.local_paths import load_settings_from_project
 
-NS = os.environ.get("MEMORY_NAMESPACE") or "qq-505456846-v2"
+NS = os.environ.get("MEMORY_NAMESPACE") or "qq-10000000001-v2"
 s = load_settings_from_project()
 base = str(s.WEAVIATE_URL).rstrip("/")
 

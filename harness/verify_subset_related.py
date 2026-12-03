@@ -19,6 +19,7 @@
 2. 边是否都是「真的有包含关系」
 3. 性能（3964 个事件两两比较）
 """
+import os
 import base64
 import json
 import sys
@@ -30,7 +31,12 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 from memory.services.local_paths import load_settings_from_project
 
-NS = "qq-505456846-v2"
+# namespace 从环境/配置取（**不要硬编码占位符**）。
+# `qq-10000000001-v2` 是脱敏假名，用它查询永远返回 0，
+# 看起来像「数据没写进去」——这个坑犯过多次（见 spec 073/075 记录）。
+NS = os.environ.get("MEMORY_NAMESPACE") or str(
+    getattr(load_settings_from_project(), "MEMORY_NAMESPACE", "")) \
+    or "qq-10000000001-v2"
 s = load_settings_from_project()
 auth = "Basic " + base64.b64encode(
     f"{s.NEO4J_USER}:{s.NEO4J_PASSWORD}".encode()).decode()

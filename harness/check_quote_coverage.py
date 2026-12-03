@@ -3,7 +3,7 @@
 
 ## 背景
 
-我把 `qq-505456846-v2` 的卡片误删过（清空时用了错的 filter），
+我把 `qq-10000000001-v2` 的卡片误删过（清空时用了错的 filter），
 后来只重灌了 `qq-485490399` 一个群。其余 11 个群的原文仍在 SQLite，
 但**卡片没重建**。
 
@@ -22,7 +22,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 from memory.services.local_paths import load_settings_from_project
 from memory.services.raw_quote import db_path_from_settings
 
-NS = os.environ.get("MEMORY_NAMESPACE") or "qq-505456846-v2"
+NS = os.environ.get("MEMORY_NAMESPACE") or "qq-10000000001-v2"
 s = load_settings_from_project()
 base = str(s.WEAVIATE_URL).rstrip("/")
 

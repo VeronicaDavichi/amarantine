@@ -10,7 +10,7 @@ from memory.services.llm_labeler import label_emotions_batch
 from memory.services.local_paths import load_settings_from_project
 
 s = load_settings_from_project()
-bootstrap_dictionary(s.MEMORY_NAMESPACE or "qq-505456846-v2", s)
+bootstrap_dictionary(s.MEMORY_NAMESPACE or "qq-10000000001-v2", s)
 
 SAMPLES = [
     "棉棉询问要装点什么，便携式让她别急",

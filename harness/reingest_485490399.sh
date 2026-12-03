@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 重灌 qq-485490399 到 **正确域** `qq-505456846-v2`。
+# 重灌 qq-485490399 到 **正确域** `qq-10000000001-v2`。
 #
 # 四个环境要点（都踩过，按踩的先后）：
 # 1. 用 8799（源码版 admin）而不是 8765（容器镜像版）——
@@ -18,12 +18,12 @@ set -a
 . back_end/.env
 set +a
 
-export LLM_BASE_URL=http://172.20.192.1:3101
+export LLM_BASE_URL=http://198.51.100.1:3101
 
 PY=back_end/.venv-linux/bin/python3
 BASE=http://127.0.0.1:8799
 GROUP=485490399
-NS=qq-505456846-v2
+NS=qq-10000000001-v2
 WINDOW=120
 
 echo "=== 开始 $(date '+%F %T') ==="

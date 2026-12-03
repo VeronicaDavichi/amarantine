@@ -3,7 +3,7 @@
 ## 用户的要求
 
 > 身份按照 平台-群/人标记-群号/人号 的结构来命名
-> 如 `qq-p-505456846`、`qq-g-485490399`，用这样的方式，可以看到前文导入/说的语句
+> 如 `qq-p-10000000001`、`qq-g-485490399`，用这样的方式，可以看到前文导入/说的语句
 
 ## 两个必须修的 bug
 
@@ -48,7 +48,7 @@ from memory.core.session_identity import (
 def test_user_examples() -> None:
     """**用户给的两个例子**。"""
     assert session_identity("qq", "g", "485490399") == "qq-g-485490399"
-    assert session_identity("qq", "p", "505456846") == "qq-p-505456846"
+    assert session_identity("qq", "p", "10000000001") == "qq-p-10000000001"
 
 
 def test_other_platforms() -> None:
@@ -95,7 +95,7 @@ def test_parse_roundtrip() -> None:
 
 
 def test_parse_private() -> None:
-    ident = parse_session_identity("qq-p-505456846")
+    ident = parse_session_identity("qq-p-10000000001")
     assert ident is not None and not ident.is_group
 
 
