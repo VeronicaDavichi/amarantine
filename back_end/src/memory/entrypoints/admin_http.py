@@ -574,12 +574,32 @@ class RecallFeedbackResponse(BaseModel):
 # ---- 原文层（ADR 4.2 批量导入 / 4.8 原文溯源）----
 
 
+def _speaker_of_turn(turn: dict) -> str:
+    """从 turn 文本里取说话人（`甲：内容` → `甲`）。
+
+    ingest 的 turn 结构没有 `sender` 字段（历史原因），发言人写在文本前缀里。
+    别名推断需要它来判断「是不是自己在引用自己」。
+    """
+    try:
+        from memory.core.speaker import parse_speaker
+
+        return parse_speaker(str(turn.get("text") or "")) or ""
+    except Exception:  # noqa: BLE001 - 纯辅助，失败就当没有
+        return ""
+
+
 class IngestTurn(BaseModel):
     text: str
     role: str = "user"
     ts: str | None = None
     #: 标注了就不产卡（ADR 4.2 的指令拦截）
     do_not_store: bool = False
+    #: 来源消息 id（QQ 的 msgId）。**别名证据的去重键**（spec 080）。
+    msg_id: str | None = None
+    #: 被引用的消息 id —— 「B 回了 A 那条」的锚点（spec 080）。
+    reply_to: str | None = None
+    #: 被引用消息的正文（QQ 自带，省得回查）。推断称呼时用。
+    reply_summary: str | None = None
     model_config = ConfigDict(extra="ignore")
 
 
@@ -2893,8 +2913,41 @@ def create_app(
                 source=body.source,
                 ts=turn["ts"],
                 session_id=body.session_id,
+                # 引用信息（spec 080 T6-f）：别名推断的锚点
+                msg_id=turn.get("msg_id"),
+                reply_to=turn.get("reply_to"),
             )
             quote_ids.append(qid)
+
+        # 别名证据累积（增强项：失败只记日志，绝不拖垮摄取）
+        try:
+            from memory.core.alias_from_reply import (
+                collect_evidence,
+                collect_mention_evidence,
+            )
+            from memory.services.alias_reply_store import AliasReplyStore
+
+            _msgs = [
+                {
+                    "msg_id": t.get("msg_id"),
+                    "ts": t.get("ts"),
+                    "sender": _speaker_of_turn(t),
+                    "text": t["text"],
+                    "reply_to": t.get("reply_to"),
+                    "reply_summary": t.get("reply_summary"),
+                }
+                for t in usable
+                if t.get("msg_id")
+            ]
+            if _msgs:
+                _ev = collect_evidence(_msgs) + collect_mention_evidence(_msgs)
+                if _ev:
+                    _added = AliasReplyStore.from_settings().record(ns, _ev)
+                    if _added:
+                        logger.info("ingest 别名证据 +%d 条", _added)
+        except Exception as exc:  # noqa: BLE001 - 增强项
+            logger.warning("ingest 别名证据累积失败（忽略）: %s: %s",
+                           type(exc).__name__, exc)
 
         job = job_store.create(
             namespace=ns,

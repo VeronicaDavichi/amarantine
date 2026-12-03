@@ -166,18 +166,30 @@ def load_turns(path: pathlib.Path) -> tuple[str, str, list[dict]]:
         text = clean(raw)
         if is_noise(text):
             continue
-        turns.append(
-            {
-                "text": text,
-                "role": "user",  # DingTalk 里每条都是人发的，没有 assistant
-                "ts": m.get("ts"),
-                # sender 拼进文本：ingest 的 turn 结构没有 sender 字段，
-                # 但「谁说的」是重要的实体信号（真人名会进 entity_names）
-                "_sender": m.get("sender"),
-            }
-        )
+        turn = {
+            "text": text,
+            "role": "user",  # DingTalk 里每条都是人发的，没有 assistant
+            "ts": m.get("ts"),
+            # sender 拼进文本：ingest 的 turn 结构没有 sender 字段，
+            # 但「谁说的」是重要的实体信号（真人名会进 entity_names）
+            "_sender": m.get("sender"),
+        }
+        # 引用关系（spec 080 T6-f）：别名推断的锚点。
+        # 只在导出管线带了这个字段时才有值（老语料没有 → 不写）。
+        for key_in, key_out in (
+            ("msg_id", "msg_id"),
+            ("msgId", "msg_id"),
+            ("reply_to", "reply_to"),
+            ("reply_summary", "reply_summary"),
+        ):
+            val = m.get(key_in)
+            if val is not None and key_out not in turn:
+                turn[key_out] = val
+        turns.append(turn)
 
-    # 把发言人拼进 text —— 这是唯一能保留「谁说的」的位置
+    # 把发言人拼进 text —— 这是唯一能保留「谁说的」的位置。
+    # `msg_id` / `reply_to` / `reply_summary` **保留在 turn 里**，
+    # 由 `post_ingest` 原样发给 /admin/ingest（spec 080 T6-f）。
     for t in turns:
         sender = t.pop("_sender", None)
         if sender:

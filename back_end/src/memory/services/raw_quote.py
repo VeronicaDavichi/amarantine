@@ -50,6 +50,12 @@ CREATE TABLE IF NOT EXISTS raw_quote (
     ts         TEXT,
     source     TEXT NOT NULL,
     session_id TEXT,
+    -- 消息 id 与被引用消息 id（spec 080 T6-f）。
+    -- `msg_id` 是**证据去重键**：同一句话重复记录不该算两次触发。
+    -- `reply_to` 是「B 引用了 A 那条」的锚点，别名推断靠它。
+    -- **两者都不参与 quote_id 哈希** —— 引用是派生标注，不是身份。
+    msg_id     TEXT,
+    reply_to   TEXT,
     created_at TEXT NOT NULL,
     PRIMARY KEY (namespace, quote_id)
 );
@@ -258,6 +264,11 @@ class RawQuoteStore:
     def _ensure_schema(self) -> None:
         with self._connect() as conn:
             conn.executescript(_SCHEMA)
+            # **旧库补列**：`CREATE TABLE IF NOT EXISTS` 不会给已存在的表加列。
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(raw_quote)")}
+            for col in ("msg_id", "reply_to"):
+                if col not in cols:
+                    conn.execute(f"ALTER TABLE raw_quote ADD COLUMN {col} TEXT")
 
     def put(
         self,
@@ -269,6 +280,10 @@ class RawQuoteStore:
         source: str,
         ts: str | None = None,
         session_id: str | None = None,
+        #: 来源消息 id（QQ 的 msgId）。别名证据的去重键。
+        msg_id: str | None = None,
+        #: 被引用的消息 id —— 「B 回了 A 那条」的锚点（spec 080）。
+        reply_to: str | None = None,
         now: datetime | None = None,
     ) -> bool:
         """写一条原文。返回 True 表示**新插入**，False 表示已存在。
@@ -285,8 +300,9 @@ class RawQuoteStore:
         with self._connect() as conn:
             cur = conn.execute(
                 "INSERT OR IGNORE INTO raw_quote"
-                " (namespace, quote_id, text, role, ts, source, session_id, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                " (namespace, quote_id, text, role, ts, source, session_id,"
+                "  msg_id, reply_to, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     namespace,
                     quote_id,
@@ -295,6 +311,8 @@ class RawQuoteStore:
                     ts,
                     source,
                     session_id,
+                    msg_id,
+                    reply_to,
                     moment,
                 ),
             )
@@ -622,12 +640,19 @@ def normalize_turn(raw: Any) -> dict[str, Any] | None:
     if role not in ALLOWED_ROLES:
         return None
     ts = raw.get("ts")
-    return {
+    out: dict[str, Any] = {
         "text": text,
         "role": role,
         "ts": ts if isinstance(ts, str) and ts.strip() else None,
         "do_not_store": bool(raw.get("do_not_store", False)),
     }
+    # **引用信息必须透传**（spec 080 T6-f）：规整层若把它们丢掉，
+    # 别名推断就永远拿不到「B 引用了 A 那条」这个锚点。
+    for key in ("msg_id", "reply_to", "reply_summary"):
+        val = raw.get(key)
+        if isinstance(val, str) and val.strip():
+            out[key] = val.strip()
+    return out
 
 
 #: embedding 服务的单条上限是 8192 token；中文约 1 字 ≈ 1 token，

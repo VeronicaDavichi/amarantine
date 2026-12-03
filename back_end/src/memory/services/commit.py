@@ -224,6 +224,59 @@ def _event_msg_time(ev: Mapping[str, Any], context: list[Mapping[str, Any]]):
 # ---------------------------------------------------------------- 实体
 
 
+def _accumulate_alias_evidence(
+    *,
+    namespace: str,
+    context: list[dict],
+    session_id: str | None,
+    settings: Settings,
+    now: datetime,
+) -> None:
+    """从本批上下文里抽别名证据并累积（spec 080 T6-f）。
+
+    **必须有 msg_id**：它是证据去重键，没有就无法区分「同一句话」和
+    「又一次触发」，会让计数虚高。
+
+    没有引用信息时也跳过 —— 那说明来源不是 QQ，或导出管线没带。
+    """
+    try:
+        from memory.core.alias_from_reply import (
+            collect_evidence,
+            collect_mention_evidence,
+        )
+        from memory.services.alias_reply_store import AliasReplyStore
+
+        # 归一成推断模块认识的形状（它读 text/sender/msg_id/reply_to）
+        msgs: list[dict[str, object]] = []
+        for turn in context:
+            mid = turn.get("msg_id")
+            if not mid:
+                continue
+            speaker, text = resolve_turn(turn)
+            msgs.append({
+                "msg_id": str(mid),
+                "ts": turn.get("ts"),
+                "sender": speaker,
+                "text": text,
+                "reply_to": turn.get("reply_to"),
+                "reply_summary": turn.get("reply_summary"),
+            })
+        if not msgs:
+            return
+
+        evidence = collect_evidence(msgs)            # type: ignore[arg-type]
+        evidence += collect_mention_evidence(msgs)   # type: ignore[arg-type]
+        if not evidence:
+            return
+
+        added = AliasReplyStore.from_settings().record(namespace, evidence)
+        if added:
+            logger.info("别名证据 +%d 条（session=%s）", added, session_id)
+    except Exception as exc:  # noqa: BLE001 - 增强项，绝不让摄取失败
+        logger.warning("别名证据累积失败（忽略）: %s: %s",
+                       type(exc).__name__, exc)
+
+
 def _entity_sources(events: list[Mapping[str, Any]], speakers: list[str]):
     """收集要灌进 jieba 的名字，按「来自哪」分开。
 
@@ -378,6 +431,9 @@ def run_commit(
             source=source,
             ts=turn.get("ts"),
             session_id=session_id,
+            # 引用信息（spec 080 T6-f）：别名推断的锚点，必须随原文落库
+            msg_id=turn.get("msg_id"),
+            reply_to=turn.get("reply_to"),
             now=moment,
         )
         quote_ids.append(qid)
@@ -408,10 +464,26 @@ def run_commit(
             source=source,
             ts=trigger.get("ts"),
             session_id=session_id,
+            msg_id=trigger.get("msg_id"),
+            reply_to=trigger.get("reply_to"),
         )
         # trigger 的说话人也进映射 —— 它常是这张卡最关键的当事人
         if _t_speaker and _t_qid not in speaker_of:
             speaker_of[_t_qid] = _t_speaker
+
+    # 1.9) 别名证据累积（spec 080 T6-f）
+    #
+    # 「A 用称呼点人 → B 引用回应」与「@账号 + 紧邻称呼」两种模式，
+    # 累积到 `alias_reply_evidence` 表；够格了才由离线任务升进图。
+    #
+    # **增强项**：失败只 warning，绝不拖垮摄取。
+    _accumulate_alias_evidence(
+        namespace=namespace,
+        context=context,
+        session_id=session_id,
+        settings=settings,
+        now=moment,
+    )
 
     # 2) 实体先灌词典 —— `remember_event` 内部的 jieba 抽取必须已经认识它们。
     #

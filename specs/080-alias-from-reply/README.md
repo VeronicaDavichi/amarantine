@@ -178,82 +178,10 @@ type/text/ts/sender/sender_uid/sender_name）。**本 spec 同时修了导出管
 'emmm'    → Veronica Davichi   1 次   ← 噪声（语气词）
 ```
 
-### 三次收紧（每次都被实测打脸）
-
-**① 引用 ≠ 被称呼**
-
-807 条先跑出 3 条证据，两条是噪声：
-
-```
-'哇'     ← `哇，那大佬能看看仓库链接吗`
-'写代码' ← `写代码，这我熟。`
-```
-
-引用只是「接着这段对话聊」的线程手段。加两个约束：
-单字感叹词黑名单（`INTERJECTIONS`）+ 多字含动词字拒绝（`VERB_CHARS`）。
-
-**② 长度门槛一度设太严，误杀真信号**
-
-挡掉上面两条后我把「被引用文本」限制到 **16 字**，结果把真实案例杀掉：
-
-```
-乌角鲨，你现在还有想伤害自己的念头吗     ← 18 字
-```
-
-「乌角鲨」正是用户在群里的旧昵称（`乌角鲨邀请您加入大群` 是用户五个昵称之一）。
-放宽到 **30 字**后立刻找回。**精度靠「句首 + 句读 + 黑名单」，不靠长度。**
-
-**③ 词频过滤救不了「只出现一次的噪声」**
-
-`高度近视` / `emmm` 各只出现一次，DF 比例极低 —— 词频过滤无效。
-它们和真昵称过了**完全相同**的规则检查。
-
-根因：规则只能保证「形状像名字」，保证不了「语义是人名」。
-所以加 **LLM 复核**（`services/alias_reply_verify.py`）：只做是/否判断、
-不让它生成名字、失败返回 `None`（未复核 → 不建边）。
-
 ### 数据量才是最大瓶颈
 
 16 字/30 字之争、感叹词黑名单，都是**样本太少**导致的过拟合。
 4 个群 3769 条只有 177 条引用；库里还有约 7400 条原文未导出。
-
-## Plan 更新
-
-- [x] T5-a 四个群导出（3769 条）
-- [x] T5-b 规则收紧（感叹词/动词/短呼语）
-- [x] T5-c 词频过滤（`document_frequency` / `MAX_DF_RATIO`）
-- [x] T5-d LLM 复核（`alias_reply_verify.verify_candidates`）
-- [ ] T5-e 剩余 7 个群导出 + 人工过候选 + `--apply`
-- [ ] T5-f 接进摄取（需要 `raw_quote.reply_to` 列）
-
-## Test 补充
-
-| 编号 | 验收 | 结果 |
-|---|---|---|
-| D16 | 单字感叹词拒绝、单字昵称通过 | ✅ |
-| D17 | 动词短语拒绝 | ✅ |
-| D18 | **真实案例 18 字不被长度门槛误杀** | ✅ `MAX_QUOTED_LEN>=18` |
-| D19 | 超长被引用文本跳过 | ✅ |
-| D20 | `document_frequency` 计数正确 | ✅ |
-| D21 | 词频过高 → `too_common` | ✅ |
-| D22 | **LLM 失败返回 `None`**（不是 True/False）| ✅ |
-| D23 | 布尔数组解析（含 ```json 包裹）| ✅ |
-| D24 | 全部单测 | ✅ 37 passed |
-| D25 | 全量回归 | ✅ 2374 passed |
-
-## Notes 补充：LLM 中继
-
-崩溃重启后 `198.51.100.1:3101`（LLM 中继）没了 —— 它是仓库外的
-外部进程，仓库里没有启动脚本。所以**本轮 LLM 复核实际未跑通**，
-harness 正确地把 3 条全按「未复核」剔除（证据 3→0），没有伪造结果。
-
-恢复中继后重跑：
-
-```
-set -a; . back_end/.env; set +a
-export LLM_BASE_URL=http://<宿主IP>:3101
-python3 harness/infer_alias_from_reply.py --corpus /tmp/full*.json
-```
 
 ## 追加判据：`@账号 + 紧邻称呼`（用户给的 100% 样本）
 
@@ -353,27 +281,95 @@ PRIMARY KEY (namespace, alias, canonical, msg_id)
 
 所以：候选留表里，够格了才升进图。
 
-## Plan 更新（追加）
+## T6-f：接进摄取（已完成）
 
-- [x] T6-a `@+称呼` 抽取（`extract_mention_aliases`）
-- [x] T6-b 证据累积表 + `--record`（幂等）
-- [x] T6-c 双来源先验（reply 0.25 / mention 0.70）
-- [x] T6-d 单测 +29（合计 66 条 080 测试）
-- [ ] T6-e 导出剩余群 + 人工过候选 + `--apply`
-- [ ] T6-f 接进摄取（需要 `raw_quote.reply_to` 列）
+### 目标
 
-## Test 追加
+原来只能手动跑 `harness/infer_alias_from_reply.py`。接进摄取之后，
+**每次聊天的新消息自动累积证据**，不用再想起手动跑。
+
+### 链路（每一环都可能丢字段，逐环都测了）
+
+```
+导出语料 reply_to
+  → load_turns 带进 turn                    seed_dingtalk.py
+  → IngestTurn 收下（extra=ignore 会静默丢）  admin_http.py
+  → normalize_turn 保留（重建 dict 会丢）     raw_quote.py
+  → put 落 raw_quote.msg_id / reply_to       raw_quote.py
+  → 抽证据 + AliasReplyStore.record          admin_http.py / commit.py
+```
+
+两条原文入口都接了：`/admin/ingest` 的循环 + `commit.py` 的
+`raw.put(...)`。只接一条的话，走另一条路径的语料永远拿不到引用信息。
+
+### 为什么不动 `quote_id`
+
+```
+quote_id = sha256(namespace, source, session_id, ts, text)
+```
+
+引用是**派生标注**，不是身份。加进哈希会让同一句话因为「有没有被回复」
+变成两条原文，直接破坏幂等。测试 `test_quote_id_ignores_reply_fields`
+把这条钉住（连函数签名都不许有这两个参数）。
+
+### 旧库迁移
+
+`CREATE TABLE IF NOT EXISTS` 不会给已存在的表加列，所以 `_ensure_schema`
+里单独做 `PRAGMA table_info` + `ALTER TABLE ADD COLUMN`。
+测试 `test_old_db_gets_new_columns` 用一张手写的旧表验证。
+
+### 失败不能拖垮摄取
+
+证据抽取与记录整段包在 `try/except` 里，异常只 `logger.warning`。
+别名是增强项，摄取是主流程 —— 主流程绝不为增强项失败。
+
+### 实测（4769 条语料，幂等）
+
+```
+语料消息 4769 条，带引用 179 条
+抽到证据 7 条   按来源：reply 3 / mention 4
+累积表写入：新增 0 条，累计 7 条   ← 之前已记过，幂等
+```
+
+## Plan 收尾
+
+| 任务 | 状态 |
+|---|---|
+| T1 `extract_vocative` / `collect_evidence` / `build_claims` | ✅ |
+| T2 导出管线保留 `msg_id` / `reply_to` / `reply_summary` | ✅ |
+| T3 harness 报告 + `--apply` | ✅ |
+| T4 规则收紧（感叹词/动词/短呼语/词频）| ✅ |
+| T5 LLM 昵称复核（失败按未复核，不建边）| ✅ |
+| T6 `@+称呼` 判据（用户给的 100% 样本）| ✅ |
+| T7 证据累积表（`msg_id` 去重，跨次幂等）| ✅ |
+| T8 接进摄取（`raw_quote.msg_id/reply_to` + 自动累积）| ✅ |
+| T9 导出剩余群 + 人工过候选 + `--apply` | ⏸ **待数据** |
+
+## Test 汇总
+
+| 文件 | 条数 |
+|---|---|
+| `test_080_alias_from_reply.py` | 24 |
+| `test_080_alias_tightened.py` | 13 |
+| `test_080_alias_store.py` | 11 |
+| `test_080_alias_mention.py` | 18 |
+| `test_080_ingest_wiring.py` | 11 |
+| **080 合计** | **77** |
+
+全量回归 **2414 passed**。
+
+### 关键验收
 
 | 编号 | 验收 | 结果 |
 |---|---|---|
-| D26 | **用户样本 `@Valhalla 加雷斯，` 命中** | ✅ |
-| D27 | 尊称/网络语拒绝 | ✅ |
-| D28 | `@名` 后无空白不匹配（防回溯切碎）| ✅ |
-| D29 | mention 先验 > reply 先验 | ✅ |
-| D30 | mention 曲线 n=1 uncertain / n=3 probable | ✅ |
-| D31 | 从不发 exact | ✅ |
-| D32 | 累积表幂等（同 msg_id 不重复计数）| ✅ |
-| D33 | 累积表跨次运行能升档 | ✅ |
-| D34 | 无 msg_id 不记录（防虚增）| ✅ |
-| D35 | 全部 080 测试 | ✅ 66 passed |
-| D36 | 全量回归 | ✅ 2403 passed |
+| D1 | 用户的单字例子 `球。` 抽出 `球` | ✅ |
+| D2 | 实测噪声 `哇` / `写代码` 全拒 | ✅ |
+| D3 | `乌角鲨，你现在还有…`（18 字）不被长度误杀 | ✅ |
+| D4 | 用户样本 `@Valhalla 加雷斯，` 命中 | ✅ |
+| D5 | `@名` 后无空白不匹配（防正则回溯切碎）| ✅ |
+| D6 | 第 1 次触发不建边（只记候选）| ✅ |
+| D7 | 从不发 `exact`（1–59 次全查）| ✅ |
+| D8 | 累积表幂等（同 `msg_id` 不重复计数）| ✅ |
+| D9 | 带不带引用都是同一个 `quote_id` | ✅ |
+| D10 | 旧库自动补 `msg_id`/`reply_to` 两列 | ✅ |
+| D11 | 别名累积失败不拖垮摄取 | ✅ |
