@@ -90,6 +90,16 @@ def main() -> int:
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--batch", type=int, default=BATCH)
     ap.add_argument("--limit-sessions", type=int, default=0, help="只做前 N 个 session")
+    ap.add_argument(
+        "--key-suffix", default="",
+        help="dedupe_key 后缀。**重灌必须给唯一值** —— "
+             "固定的 key 会被当成重复提交，出现「报建了 N 卡但库里没有」。",
+    )
+    ap.add_argument(
+        "--only-sessions", default="",
+        help="只做这些 session（逗号分隔，子串匹配）。"
+             "例如 `--only-sessions 718681618,860617936`",
+    )
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--max-batches", type=int, default=0,
                     help="只提交前 N 批（试跑用）")
@@ -114,6 +124,21 @@ def main() -> int:
         by_sess.setdefault(str(sid or "unknown"), []).append((ts, text, role))
 
     sessions = sorted(by_sess.items(), key=lambda kv: -len(kv[1]))
+
+    # **按 session 名过滤**（子串匹配，方便只写群号）
+    if args.only_sessions:
+        want = [w.strip() for w in args.only_sessions.split(",") if w.strip()]
+        sessions = [
+            (sid, items) for sid, items in sessions
+            if any(w in sid for w in want)
+        ]
+        print(f"按 --only-sessions 过滤后剩 {len(sessions)} 个 session：")
+        for sid, items in sessions:
+            print(f"  {sid:<24}{len(items):>6} 条")
+        if not sessions:
+            print("✗ 没有匹配的 session，检查名字")
+            return 1
+
     if args.limit_sessions:
         sessions = sessions[: args.limit_sessions]
 
@@ -151,7 +176,10 @@ def main() -> int:
             try:
                 job = post("/admin/ingest", {
                     "namespace": args.dst,
-                    "dedupe_key": f"reing-{sid}-{bi}",
+                    "dedupe_key": (
+                        f"reing-{sid}-{bi}"
+                        + (f"-{args.key_suffix}" if args.key_suffix else "")
+                    ),
                     "source": "reingest",
                     "session_id": sid,
                     "turns": turns,
