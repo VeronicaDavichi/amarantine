@@ -293,6 +293,15 @@ function toCorpus(messages, { cid, title, chat }) {
     if (typeof sender === "string" && sender.length >= 2 && sender.length <= 12) {
       roster.add(sender);
     }
+    // **引用关系**（别名推断的判据）：mcp-qq 把引用放在 segments 里。
+    // 不写进去，下游就无法判断「B 是在回 A 那条」——
+    // 而这个正是「A 用称呼点人、B 引用回应」的强锚点。
+    const segs = Array.isArray(m.segments) ? m.segments : [];
+    const replySeg = segs.find((x) => x && x.type === "reply");
+    const replyTo = replySeg?.replyMsgId ?? null;
+    const replySummary = replySeg?.replySummary
+      ?? (replySeg?.text && replySeg.text !== "[引用]" ? replySeg.text : null);
+
     out.push({
       type: 1,
       text,
@@ -301,6 +310,10 @@ function toCorpus(messages, { cid, title, chat }) {
       // spec 047：带上 uid，导入时用群成员表把 uid → 群名片解析出来
       sender_uid: m.senderUid ?? null,
       sender_name: m.senderName ?? null,
+      // 消息 id + 引用：msgId 用于按 id join，reply_* 直接给出被引用的原文
+      msg_id: m.msgId != null ? String(m.msgId) : null,
+      reply_to: replyTo != null ? String(replyTo) : null,
+      reply_summary: replySummary ?? null,
     });
   }
   // **必须记录 chat 类型**（spec 079 修正）：
