@@ -200,3 +200,51 @@ class RecallCounter:
             self._pending = []
         with self._connect() as conn:
             conn.execute("DELETE FROM recall_stats")
+
+
+#: 进程内单例表（按 db 路径）—— **必须复用**，否则缓冲区永远填不满：
+#: 每次请求新建一个 counter 会让 `FLUSH_EVERY=20` / `FLUSH_INTERVAL_S=60`
+#: 永远到不了，计数全丢。
+_COUNTERS: dict[str, "RecallCounter"] = {}
+_COUNTERS_LOCK = threading.Lock()
+
+
+def get_counter(settings: Settings, *, db_path: Path | None = None) -> "RecallCounter":
+    """取（或创建）该 db 的计数器单例。
+
+    为什么要单例：`RecallCounter` 是**带缓冲**的（攒够 20 条或 60 秒才落盘）。
+    每次请求新建一个实例，缓冲区里永远只有 1 条，永远不落盘 ——
+    计数看起来「接好了」但实际一条也没写。这正是本项目第 8 个
+    「组件在、接线没接」的形态，不能再犯一次。
+
+    Args:
+        settings: 用来定位 SQLite 路径。
+        db_path: 显式指定（测试用）。
+
+    Returns:
+        进程内共享的 `RecallCounter`。
+    """
+    path = str(db_path or db_path_from_settings(settings))
+    with _COUNTERS_LOCK:
+        got = _COUNTERS.get(path)
+        if got is None:
+            got = RecallCounter(Path(path))
+            _COUNTERS[path] = got
+        return got
+
+
+def flush_counter(settings: Settings, *, db_path: Path | None = None) -> int:
+    """把单例的缓冲落盘，返回写入条数（维护 tick 用）。"""
+    path = str(db_path or db_path_from_settings(settings))
+    with _COUNTERS_LOCK:
+        got = _COUNTERS.get(path)
+    if got is None:
+        return 0
+    return got.flush()
+
+
+def _reset_counter_cache() -> None:
+    """清空单例表（测试用）。"""
+    with _COUNTERS_LOCK:
+        _COUNTERS.clear()
+

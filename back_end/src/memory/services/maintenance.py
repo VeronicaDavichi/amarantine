@@ -86,6 +86,9 @@ class TickReport:
     reconcile: ReconcileReport | None = None
     sweep: ForgetSweepSummary | None = None
 
+    #: 本次 tick 落盘的召回计数条数（spec 065 附录）
+    recall_count_flushed: int = 0
+
     @property
     def did_anything(self) -> bool:
         return (
@@ -233,6 +236,18 @@ class MaintenanceWorker:
             self._last_sweep_at = moment
             self._sweep_pending = False
             self._next_sweep_at = moment + timedelta(seconds=self._sweep_every_s)
+
+        # spec 065 附录：把召回计数器的缓冲落盘。
+        #
+        # `RecallCounter` 攒够 20 条或 60 秒才写，而那要等**下一次 record**
+        # 才有机会触发 —— 之后没召回的话计数就停在内存里，进程一退就丢。
+        # 维护 tick 是项目里既定的「定期杂事」入口，与补跑/对账同类。
+        try:
+            from memory.services.recall_count import flush_counter
+
+            report.recall_count_flushed = flush_counter(self._settings)
+        except Exception as exc:  # noqa: BLE001 - 计数是派生数据
+            logger.warning("召回计数落盘失败（已忽略）: %s", exc)
 
         return report
 

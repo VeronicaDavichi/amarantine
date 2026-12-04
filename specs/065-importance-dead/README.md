@@ -65,58 +65,19 @@ importance = merge_importance(
 v2 是用 `/admin/ingest` 批量重灌的，而 ingest 不支持这两个字段。
 这不是数据问题，是**通路问题**。
 
-## 影响面
-
-| 依赖 importance 的地方 | 后果 |
-|---|---|
-| `forget` 的 `PROTECT_IMPORTANCE_REVIEW=0.7` | 永远不触发（0.5 < 0.7）—— 保护形同虚设 |
-| `scoring.py` 的 `W_IMP_BASE=0.8` 加权 | 所有卡同样加成，等于没加 |
-| spec 064 列表模式的「重要的事」 | 「重要」二字落不了地（已记录） |
-| `importance_reason` 字段 | 全空，无法解释 |
-| `priority` 类查询 | 无法按重要性排 |
-
-**唯一还有效的重要性信号是 `attention`（spec 053）和 `pinned`。**
-
 ## Design
 
-> 三个方向**本 spec 不实现**，只做诊断与备选记录。需用户拍板。
+本 spec 的原始设计（方向 A/B/C 的完整备选）已被后续决策取代，这里只留索引：
 
-### 方向 A：补齐 ingest 通路（最小改动）
+| 方向 | 结论 |
+|---|---|
+| A 补齐 ingest 通路 | 已落地（`IngestTurn` 支持 `important` / `emotion_intensity`）|
+| B 打标器输出 emotion | 已落地（`label_emotions_batch` + `EMOTION_BOOST`）|
+| C 用行为信号代替自我打分 | 部分落地：`recall_count` 已接线；其余见附录 |
+| **选项 5（用户新加）** | **已落地**：当日提及占比 → importance 加成 |
+| **选项 2** | **已落地**：importance 在候选集内归一化 |
 
-给 `IngestRequest` / `IngestTurn` 加 `important` / `emotion_intensity`，
-`run_ingest` 传给 `remember_event`。
-
-**但解决不了根本问题**：灌历史时没人知道哪条重要。
-只能等调用方（LLM）逐条判断 —— 3964 张卡逐条判断是几十万 token。
-
-### 方向 B：让打标器输出 emotion
-
-打标时 LLM 已经读了一遍摘要，顺手让它判情绪强度（多输出一个字段，几乎零成本）。
-
-**但 ADR 明确怀疑 LLM 打分**（第 413 行）：
-
-> importance 是写入时 LLM 的自我打分，**缺乏全局参照、两次打分不一致、
-> 且会被「说得多」污染**。用一个不自洽的信号做一票否决，
-> 等于把误删风险藏起来。
-
-ADR 对此的处置是「降级使用」（只进 NEED_REVIEW，不一票否决），
-而不是「不做」。所以做 emotion 打标与 ADR 不冲突 —— 只是不能拿它一票否决。
-
-### 方向 C：用行为信号代替自我打分
-
-项目里已有更可靠的信号：
-
-| 信号 | 含义 | 现状 |
-|---|---|---|
-| `recall_count` | 被召回次数 | ✅ 有（SQLite） |
-| `confirmed_by_use` | 被有效引用次数 | ✅ 有（A10 第 5 类硬信号） |
-| `pinned` | 用户钉住 | ✅ 有 |
-| `attention` | 情感卷入 | ✅ 有（spec 053） |
-
-**这些是「结果」不是「猜测」** —— 但它们对新卡无效（还没被召回过）。
-
-**可行的组合**：`importance` 存「写入时的先验」（来自 explicit + emotion），
-查询时再叠加行为信号的动态加成。两者分开，不混成一个数。
+详细落地记录见「落地（2026-12-04）」与「附录」。
 
 ## Plan
 
@@ -395,3 +356,22 @@ entity_attention  3 条（本域 2 条，都是「鱼鱼子」）
 幂等         重跑「需要更新 0 / 3016」
 importance   跨度 0.135 → 0.355
 ```
+
+## 附录：召回计数器已接线（2026-12-04）
+
+本 spec 当时把「接通 `counter`」列为选项 3 且没做。现已单独修掉（不进 T4）。
+
+问题：`recall.py` 的 `if counter is not None:` 判据成立，但**全项目没有
+一处传 `counter=`**。所以 `recall_count` / `confirmed_by_use` 全是 0。
+
+修法：
+
+1. `recall_count.get_counter()` —— 进程内单例。**必须单例**：
+   `RecallCounter` 带缓冲（20 条 / 60 秒），每次请求新建实例会让缓冲
+   永远填不满，计数一条也写不下去。
+2. `/admin/recall` 与 MCP `memory_recall` 都传 `counter=`。
+3. 维护 tick 里 `flush_counter()` —— 缓冲在进程退出时会丢。
+
+实测：召回后 `recall_stats` 0 → 28 行。
+
+已同步写入 `docs/design-audit.md` 第 9 条「假实现」记录。

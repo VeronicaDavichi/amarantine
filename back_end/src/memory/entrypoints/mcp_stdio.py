@@ -86,12 +86,22 @@ def _tool_recall(settings: Settings, args: dict[str, Any]) -> dict[str, Any]:
     # 由调用方（agent）判定「这次要不要原文细节」，不由关键词猜。
     need_detail = bool(args.get("need_detail", False))
 
+    # spec 065 附录：接上召回计数器。用单例（理由同 admin_http）。
+    try:
+        from memory.services.recall_count import get_counter as _get_counter
+
+        _counter = _get_counter(settings)
+    except Exception as exc:  # noqa: BLE001 - 计数是派生数据
+        log.warning("召回计数器不可用（本次不计数）: %s", exc)
+        _counter = None
+
     result = recall(
         query,
         namespace=namespace,
         settings=settings,
         trace_store=trace_store,
         need_detail=need_detail,
+        counter=_counter,
     )
     return result.to_payload()
 

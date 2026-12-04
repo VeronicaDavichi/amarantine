@@ -32,7 +32,7 @@ from memory.services.weaviate_store import COLLECTION
 
 s = load_settings_from_project()
 base = str(s.WEAVIATE_URL).rstrip("/")
-NS = "qq-505456846-v2"
+NS = "qq-10000000001-v2"
 
 
 def gql(q):

@@ -2339,6 +2339,16 @@ def create_app(
             logger.warning("引用凭据存储不可用，本次召回不带 trace_id: %s", exc)
             trace_store = None
 
+        # spec 065 附录：接上召回计数器（A13/A19 的「被用过」判定靠它）。
+        # 用**单例** —— 每次新建会让缓冲区永远填不满，计数一条也写不下去。
+        try:
+            from memory.services.recall_count import get_counter as _get_counter
+
+            _counter = _get_counter(cfg)
+        except Exception as exc:  # noqa: BLE001 - 计数是派生数据，不影响召回
+            logger.warning("召回计数器不可用（本次不计数）: %s", exc)
+            _counter = None
+
         try:
             result = recall(
                 body.query,
@@ -2347,6 +2357,7 @@ def create_app(
                 trace_store=trace_store,
                 budget_ms=body.budget_ms,
                 need_detail=body.need_detail,
+                counter=_counter,
             )
         except RecallUnavailableError as exc:
             raise HTTPException(

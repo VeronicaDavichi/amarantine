@@ -130,6 +130,51 @@
 因为 `DateRange.confidence` 只有 `0.0` / `1.0` 两个值，`> 0` 和 `>= 0.5` 等价。
 真正缺的是 `time_resolver` 不做置信度分级（「上个月」这种窗口靠猜的表达也给 1.0）。
 
+### 9. `RecallCounter` —— 写好了但召回侧从不传实例
+
+`recall.py` 里有：
+
+```python
+if counter is not None:
+    counter.record_many(namespace, [(m["event_id"], m["score"]) for m in materials],
+                        min_score=settings.RECALL_COUNT_MIN_SCORE)
+```
+
+判据成立，逻辑也对。问题是 **`counter` 的默认值是 `None`，而全项目
+没有一处传 `counter=`**。
+
+后果：
+
+```
+recall_count      3016 张卡全部 = 0
+confirmed_by_use  3016 张卡全部 = 0
+pinned            3016 张卡全部 = False
+entity_attention  3 条（本域 2 条）
+```
+
+依赖它的功能全是死代码：遗忘保护的 `min_recalls`、
+A13/A19 的「被用过」判定、`forget_scan` 的 `RecallCounter` 读取。
+
+**为什么字段级检测没抓到**：`tests/test_config_usage.py` 只查「字段名有没有
+作为独立标识符出现在 src 里」。`RECALL_COUNT_MIN_SCORE` 确实被引用了
+（在 `if counter is not None` 那段里），检测器认为它「有消费点」。
+但那段代码永远不会执行 —— **真正的判据是「这条路径有没有人调用」，
+字段引用证明不了这一点。**
+
+已修（2026-12-04）：
+
+- `recall_count.get_counter()` 进程内单例（每次新建会让 20 条/60 秒的
+  缓冲永远填不满，计数一条也写不下去）
+- `/admin/recall` 与 MCP `memory_recall` 都传 `counter=`
+- 维护 tick 里 `flush_counter()` 落盘（缓冲在进程退出时会丢）
+
+实测：召回后 `recall_stats` 0 → 28 行（88 条材料中 28 条过
+`RECALL_COUNT_MIN_SCORE=0.5` 门槛）。
+
+**第 9 条与前 8 条的共同点**：都不是「逻辑写错」，而是「接线没接」。
+检测手段必须能回答「这段代码有没有被执行过」，而不只是「这个标识符
+有没有被提到」。
+
 ## 剩余 18 个零引用字段
 
 ### P2 预留（6）—— 合理，等 P2
