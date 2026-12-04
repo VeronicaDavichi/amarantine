@@ -26,6 +26,13 @@ jobs:
         working-directory: back_end
         run: uv run pytest -q
 
+      - name: 无外部服务时不失败（集成测试要 skip，不是 fail）
+        # 本轮连续 6 次推送 CI 全红的根因就是这一类：
+        # 集成测试在无 Weaviate/embedding 的 CI 里 fail，而本地有服务、永远复现不了。
+        # 这个门禁把「离线环境」变成可本地复现的检查 —— 推送前就能发现。
+        working-directory: back_end
+        run: uv run python ../harness/check_offline_skips.py
+
       - name: spec 骨架
         run: python3 harness/check_spec.py
 

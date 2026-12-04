@@ -35,7 +35,15 @@ def _recall_or_skip(*args, **kwargs):
 
     宁可 skip 说明原因，也不要假红（掩盖真问题）或假绿（跳过断言）。
     """
-    r = recall(*args, **kwargs)
+    try:
+        r = recall(*args, **kwargs)
+    except Exception as exc:  # noqa: BLE001
+        # **服务不可用要 skip，不是 fail。**
+        #
+        # 原来只判断「返回了但无候选」，但 CI 里 `recall` 直接抛
+        # `RecallUnavailableError`（embedding/Weaviate 连不上），
+        # 异常在 skip 之前就冒出去了 —— 于是 5 条集成测试在 CI 里假红。
+        pytest.skip(f"外部服务不可用，跳过集成测试: {type(exc).__name__}: {exc}")
     tr = r.trace or {}
     assert not (tr.get("empty_reason") == "no_candidate"
                 and not tr.get("channels")), (

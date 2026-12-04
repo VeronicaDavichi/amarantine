@@ -2480,7 +2480,7 @@ curl -s -X POST -H "Authorization: Bearer $ADMIN_TOKEN" \
 
 ## 关系层：已删除，改用事件桥接
 
-> **2026-12-04 删除。** 原来这里教的是跑 `harness/build_relations.py`
+> **2026-12-04 删除。** 原来这里教的是跑关系重建脚本
 > 从摘要里抽 `OWNS` / `MAINTAINS` / `COLLABORATES_WITH` / `DEPENDS_ON`
 > 四类谓词建边。那套已整体移除。
 
@@ -2563,12 +2563,15 @@ cd back_end
     --corpus-dir ../harness/corpus/qq-inc --namespace qq-10000000001 \
     --prefix dt --window 30 --resume --gate-marketing --gate-namespaces qq-10000000001
 
-# 4) 补名字标记（新成员）+ 重算关系层
+# 4) 补名字标记（新成员）
 .venv-linux/bin/python3 ../harness/apply_display_names.py \
     --namespace qq-10000000001 --apply
-.venv-linux/bin/python3 ../harness/build_relations.py \
-    --namespace qq-10000000001 --statements --use-llm --apply
 ```
+
+> **不再需要「重算关系层」这一步**（2026-12-04）：
+> 原来那步「重算关系层」用的脚本已随预定义语义关系分支一起删除
+> （`harness/` 下不再有它）。
+> 现在「A 和 B 什么关系」按**共同参与的事件**在查询时推导，不预计算。
 
 **为什么按群各导**：12 个群的最新消息时间可能差 8 个月。
 统一用一个 `--since`，要么大群被重复拉几万条，要么小群的新消息全漏。

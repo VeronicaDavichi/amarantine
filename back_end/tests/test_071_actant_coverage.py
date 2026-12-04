@@ -28,6 +28,17 @@ import pytest
 # ---------------------------------------------------------------- 主格边写入
 
 
+def _harness_file(name: str) -> str:
+    """harness 脚本的路径 —— **从 `__file__` 推 repo 根，不写绝对路径**。
+
+    踩过：写死 `/mnt/e/PycharmProjects/...`，本地能过（目录存在），
+    CI 在 `/home/runner/work/...` 下直接 FileNotFoundError。
+    """
+    import pathlib as _p
+
+    return str(_p.Path(__file__).resolve().parents[2] / "harness" / name)
+
+
 def test_write_known_subjects_exists() -> None:
     from memory.services.actant_edges import write_known_subjects
 
@@ -113,7 +124,7 @@ def test_fallback_uses_project_store_not_raw_sqlite() -> None:
 
 def test_rebuild_uses_project_extractors() -> None:
     """重建脚本必须用项目抽取器，不是自己拼。"""
-    p = "/mnt/e/PycharmProjects/amarantine/harness/rebuild_graph_from_cards.py"
+    p = _harness_file("rebuild_graph_from_cards.py")
     with open(p, encoding="utf-8") as f:
         src = f.read()
     assert "label_by_rules" in src, "没用项目抽取器"
@@ -123,7 +134,7 @@ def test_rebuild_uses_project_extractors() -> None:
 
 
 def test_rebuild_passes_extra_subjects() -> None:
-    p = "/mnt/e/PycharmProjects/amarantine/harness/rebuild_graph_from_cards.py"
+    p = _harness_file("rebuild_graph_from_cards.py")
     with open(p, encoding="utf-8") as f:
         src = f.read()
     assert "extra_subjects=" in src, "重建没把已知主体传给图写入"

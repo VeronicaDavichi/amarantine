@@ -32,7 +32,47 @@ TOKEN = "review-token"
 NS = "test068r"
 
 
+#: 这些是**真库集成测试**（要 Weaviate + embedding + Neo4j）。
+#:
+#: CI 里没有这些服务，接口会返回 `{"detail":"索引层不可用: ..."}`。
+#: 这种情况要 skip 并说明原因，不是 fail —— 否则每次 CI 都红，
+#: 红久了就没人看 CI 了（本轮连续 6 次推送全红就是这么来的）。
+#:
+#: **探测放在 `env` fixture 里**：依赖不可用是「整个测试的前提不成立」，
+#: 不是某条断言的失败。挂在 assert 前后都试过，都不对 ——
+#: 多行 post 的插入位置不可靠，而且有的测试根本不查状态码。
+_NO_INDEX_HINTS = ("索引层不可用", "Connection refused", "不可用",
+                   "不可达", "ConnectionError", "Max retries")
+
+
+def _probe_index() -> None:
+    """探**索引层可达性**（不是探业务接口）；不可用就 skip。
+
+    上一版往 `/admin/memory/commit` 发了个最小请求，但缺 `EventCard`
+    必填字段 → `ValidationError` → 被误判成「服务不可用」→ 6 条测试全跳过。
+    那是假绿：测试没红，但也没验。比假红更糟。
+
+    现在直接探 Weaviate 的 ready 端点：连不上 → skip（CI 的正常情况），
+    连得上 → 测试真跑。
+    """
+    import httpx
+
+    from memory.services.local_paths import load_settings_from_project
+
+    s = load_settings_from_project()
+    base = str(getattr(s, "WEAVIATE_URL", "") or "").rstrip("/")
+    if not base:
+        pytest.skip("没有配置 WEAVIATE_URL")
+    try:
+        r = httpx.get(f"{base}/v1/.well-known/ready", timeout=3.0)
+    except Exception as exc:  # noqa: BLE001
+        pytest.skip(f"Weaviate 不可达，跳过集成测试: {type(exc).__name__}")
+    if r.status_code >= 400:
+        pytest.skip(f"Weaviate 未就绪（HTTP {r.status_code}），跳过集成测试")
+
+
 @pytest.fixture()
+
 def env(tmp_path, monkeypatch) -> tuple[TestClient, Path]:
     """返回 (client, 原文库路径)。路径必须和 client 用的是同一个。
 
@@ -53,6 +93,7 @@ def env(tmp_path, monkeypatch) -> tuple[TestClient, Path]:
     for mod in (rq, cmod, amod):
         if hasattr(mod, "db_path_from_settings"):
             monkeypatch.setattr(mod, "db_path_from_settings", lambda cfg: db)
+    _probe_index()
     return TestClient(create_app(settings)), db
 
 
