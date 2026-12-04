@@ -82,6 +82,10 @@ SCHEMA_PROPERTIES: list[dict[str, Any]] = [
     {"name": "emotion", "dataType": ["text"]},
     {"name": "emotion_intensity", "dataType": ["number"]},
     {"name": "importance", "dataType": ["number"]},
+    #: 「当日提及占比」加成（spec 065 选项 5）。
+    #: **存它是为了幂等**：重算时先减掉上次加成再加新的，
+    #: 否则每次重跑都在旧值上再叠一次。
+    {"name": "mention_boost", "dataType": ["number"]},
     {"name": "importance_reason", "dataType": ["text"]},
     {"name": "retention", "dataType": ["text"]},
     {"name": "pinned", "dataType": ["boolean"]},
@@ -182,6 +186,7 @@ _BACKFILL_FIELDS = frozenset(
         "emotion",
         "emotion_intensity",
         "importance",
+        "mention_boost",
         "importance_reason",
         "user_directive",
     }

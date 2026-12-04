@@ -316,6 +316,17 @@ class Settings(BaseSettings):
     #: 溯源最多返回几条
     PROVENANCE_LIMIT: int = 50
 
+    # ---------- importance 归一化（spec 065 选项 2）----------
+    #
+    # 现有 importance 跨度只有 0.135，而 `imp_factor = 0.8 + 0.2 × importance`
+    # 把它压成 0.027 的因子差 —— 在最终分里几乎不可见。
+    #
+    # 对**当前候选集**做 min-max 归一化后，同样的间隔能撑满 0..1。
+    # 这是查询时行为，不改卡片上的值。
+    IMPORTANCE_NORMALIZE_ENABLED: bool = True
+    #: 跨度下限。低于它就全部按 0.5 处理 —— 区分不出来时不要假装能区分。
+    IMPORTANCE_MIN_SPAN: float = 0.02
+
     # ---------- 列表模式（spec 064）----------
     #
     # 「最近有什么重要的事」这类 query **不是相似度查询，是列表查询**。

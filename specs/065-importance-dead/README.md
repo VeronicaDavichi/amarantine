@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: complete
 created: 2026-11-30
 priority: high
 tags:
@@ -7,12 +7,15 @@ tags:
 - labeling
 - importance
 created_at: 2026-11-30T07:05:30.684650600Z
-updated_at: 2026-11-30T07:05:36.172342882Z
+updated_at: 2026-12-04T03:32:52.619928611Z
+completed_at: 2026-12-04T03:32:52.619928611Z
 transitions:
 - status: planned
   at: 2026-11-30T07:05:35.967296985Z
 - status: in-progress
   at: 2026-11-30T07:05:36.172342882Z
+- status: complete
+  at: 2026-12-04T03:32:52.619928611Z
 ---
 # importance 是死值 0.5：打分功能从未接通
 
@@ -120,7 +123,10 @@ ADR 对此的处置是「降级使用」（只进 NEED_REVIEW，不一票否决�
 - [x] T1 查全库 importance 分布（零方差，确证）
 - [x] T2 定位三个断点（labeler / IngestRequest / run_ingest）
 - [x] T3 确认 ADR 对 LLM 打分的立场（怀疑，但不禁止）
-- [ ] T4 方向选择（A / B / C / 组合）—— **需用户拍板**
+- [x] T4 方向选择 —— 用户选：**选项 5（当日提及占比）+ 选项 2（归一化）**
+  - [x] 选项 5：一日内实体提及占比 → importance 加成
+  - [x] 选项 2：importance 在候选集内归一化
+  - 选项 3（接通 `counter`）/ 选项 4（拆两段）不做（见 Notes）
 
 ## Test
 
@@ -270,3 +276,122 @@ T4 原本问「importance 该怎么打分（A/B/C）」。现在前提变了：
 
 **这个判断仍需要用户拍板**，但它已经不是「功能没接通」的问题，
 而是「接通的方式对不对」的问题。
+
+## 落地（2026-12-04）：选项 5 + 选项 2
+
+### 选项 5：当日提及占比
+
+用户的思路（原话）：
+
+> 短时间内反复提及，用一天吧，一天内提及数量超过当日抽取实体总数，
+> 按比例算强度加进去
+
+形式化（参数由用户确认）：
+
+```
+share(e, D) = mention_count(e, D) / mention_total(D)      D = 自然日
+boost(card) = min(0.5, max over e ∈ card.entity_names of share(e, D))
+importance  = min(1.0, 非提及部分 + 0.5 × boost)
+```
+
+#### 为什么用占比而不是次数
+
+绝对次数会让活跃日的一切都「重要」—— 一天 600 条消息的日子，任何被提到
+20 次的东西都比平静日被提到 5 次的更低频。除以当日总量之后两天可比。
+
+#### 实测区分度（本域 3016 张卡）
+
+| 指标 | boost | 旧 importance | 新 importance |
+|---|---|---|---|
+| P50 | 4.63% | 0.530 | 0.561 |
+| P90 | 29.7% | 0.575 | 0.699 |
+| max | 50%（封顶）| 0.635 | 0.855 |
+| **跨度** | 0.644 | **0.135** | **0.355** |
+
+**跨度从 0.135 提升到 0.355（2.6 倍）** —— 这个信号真的把卡片拉开了。
+
+#### 用户明确接受的两个失真
+
+1. **低活动日失真**（分母小 → 占比虚高，实测某天 64.5%）：
+   用户说「正常」→ 只用 `MIN_DAY_TOTAL=30` 挡掉极小样本，不做别的抑制
+2. **实体重复切碎占比**（`海嗣` / `海嗣（考驾照/减肥中）` 是两个节点）：
+   用户说「没关系，真正重要的事情比重要的人更多」→ **不做实体归并**
+
+#### 幂等怎么做
+
+卡片上存 `mention_boost`，重算时先减掉上次加成：
+
+```
+base = importance_old - 0.5 × mention_boost_old
+new  = min(1.0, base + 0.5 × boost_new)
+```
+
+并且 **boost 先取整到 4 位再算** —— 否则浮点尾数差异会让重跑永远
+`changed=True`，幂等性只写在文档里、实际做不到。
+
+实测：`--apply` 写入 2414 张后重跑 → **需要更新 0 / 3016 张**。
+
+### 选项 2：importance 归一化
+
+`imp_factor = 0.8 + 0.2 × importance`，0.135 的跨度只带来 **0.027** 的因子差，
+在最终分里几乎不可见。
+
+改成对**当前候选集**做 min-max：
+
+```
+if (max - min) < IMPORTANCE_MIN_SPAN(0.02):  全部 0.5
+else:                                        (v - min) / (max - min)
+```
+
+**为什么要有 min_span**：候选集里所有卡 importance 几乎相同时，直接 min-max
+会把千分之一的差异放大成 0–1 —— 无中生有。低于阈值就诚实地说「区分不出来」。
+
+查询时行为，**不改卡片上的值**。
+
+实测 trace：
+
+```
+「关于记忆库的事」  importance_span=0.2817  importance_degenerate=False
+「乌角鲨最近在忙什么」importance_span=0.03    importance_degenerate=False
+```
+
+### 为什么不选选项 3 / 4
+
+**选项 3（接通 `counter`）是独立 bug，不该被本 spec 绑住**。实测发现：
+
+```
+recall_count      全部 3016 张 = 0
+confirmed_by_use  全部 3016 张 = 0
+pinned            全部 3016 张 = False
+entity_attention  3 条（本域 2 条，都是「鱼鱼子」）
+```
+
+根因：`recall.py` 里 `if counter is not None: counter.record_many(...)`，
+但**全项目没有任何一处传 `counter=`**。`RecallCounter` 写好了、
+`admin_http` / `forget_scan` 都在读它，召回侧从没写过。
+
+这是本项目第 8 个「组件都在、接线没接」的问题，应单独修，不该混进 065。
+
+**选项 4（拆两段）依赖选项 3** —— 行为段全是 0 时拆了也没意义。
+
+### 交付
+
+| 文件 | 内容 |
+|---|---|
+| `core/mention_share.py` | `build_index` / `card_boost` / `boosted_importance` / `plan_updates` |
+| `core/scoring.py` | `normalize_importance` |
+| `services/weaviate_store.py` | schema 加 `mention_boost` |
+| `services/recall.py` | 归一化接入 + trace |
+| `config.py` | `IMPORTANCE_NORMALIZE_ENABLED` / `IMPORTANCE_MIN_SPAN` |
+| `harness/apply_mention_boost.py` | 回填（预演 / `--apply`） |
+| `tests/test_065_mention_share.py` | 22 条 |
+
+### 证据
+
+```
+单测         22 passed
+全量回归     2362 passed（2340 → 2362）
+回填         2414 / 3016 张写入，0 失败
+幂等         重跑「需要更新 0 / 3016」
+importance   跨度 0.135 → 0.355
+```

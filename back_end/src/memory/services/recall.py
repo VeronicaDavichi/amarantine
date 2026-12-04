@@ -30,7 +30,11 @@ from typing import Any
 from memory.config import Settings
 from memory.core.dynamic_k import Candidate, decide_k
 from memory.core.rrf import rrf_fuse
-from memory.core.scoring import normalize_relevance, weighted_score
+from memory.core.scoring import (
+    normalize_importance,
+    normalize_relevance,
+    weighted_score,
+)
 from memory.core.time_resolver import DateRange, resolve_from_query
 from memory.services.embedding import EmbeddingError, embed_texts
 # ↑ `embed_texts` 是 spec 069 C 的语义扩展通道用的。
@@ -1228,14 +1232,43 @@ def recall(
                 exact_alias_event_ids = set(channels.get("graph", []))
 
         norm = normalize_relevance([s for _, s in ranked])
+
+        # spec 065 选项 2：importance 在**候选集内**归一化。
+        #
+        # 现有跨度只有 0.135，而 `imp_factor = 0.8 + 0.2 × importance`
+        # 把它压成 0.027 的差 —— 在最终分里几乎不可见。归一化后能撑满 0..1。
+        #
+        # 查询时行为，不改卡片上的值。跨度太小（< IMPORTANCE_MIN_SPAN）
+        # 时全部按 0.5 处理 —— 区分不出来就不要假装能区分。
+        _imp_raw = [_clamp01(meta[eid].get("importance"))
+                    for eid, _ in ranked]
+        if bool(getattr(settings, "IMPORTANCE_NORMALIZE_ENABLED", True)):
+            _imp = normalize_importance(
+                _imp_raw,
+                min_span=float(getattr(settings, "IMPORTANCE_MIN_SPAN", 0.02)),
+            )
+            importance_trace = {
+                "importance_normalized": True,
+                "importance_span": round(
+                    (max(_imp_raw) - min(_imp_raw)) if _imp_raw else 0.0, 4),
+                "importance_min_span": float(
+                    getattr(settings, "IMPORTANCE_MIN_SPAN", 0.02)),
+                "importance_degenerate": bool(
+                    _imp_raw and (max(_imp_raw) - min(_imp_raw))
+                    < float(getattr(settings, "IMPORTANCE_MIN_SPAN", 0.02))),
+            }
+        else:
+            _imp = _imp_raw
+            importance_trace = {"importance_normalized": False}
+
         scored: list[Candidate] = []
-        for (eid, _), rel in zip(ranked, norm):
+        for idx, ((eid, _), rel) in enumerate(zip(ranked, norm)):
             item = meta[eid]
             delta_days = _days_since(item.get("date_start"), base_day)
             final = weighted_score(
                 rel,
                 delta_days=delta_days,
-                importance=_clamp01(item.get("importance")),
+                importance=_imp[idx] if idx < len(_imp) else _imp_raw[idx],
                 w_time_base=settings.W_TIME_BASE,
                 w_imp_base=settings.W_IMP_BASE,
                 half_life_days=settings.RECENCY_HALF_LIFE_DAYS,
@@ -1435,9 +1468,11 @@ def recall(
                     **block_trace,
                     # spec 069 C：语义扩展通道的可解释性
                     # spec 070：交集通道的可解释性
-                    # spec 071：层级通道的可解释性
                     # spec 071：溯源通道的可解释性
                     **provenance_trace,
+                    # spec 065 选项 2：importance 归一化的可解释性
+                    # （看 importance_degenerate：跨度太小说明这批卡区分不出来）
+                    **importance_trace,
                     # spec 059：倒排精排有没有真的起作用 —— 看 inverted_covered
                     # （多少候选带 BM25 分）。为 0 说明倒排在这一查里没话语权。
                     **_inv_trace,

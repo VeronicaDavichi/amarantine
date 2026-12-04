@@ -1,17 +1,20 @@
 ---
-status: in-progress
+status: complete
 created: 2026-12-03
 priority: high
 tags:
 - alias
 - graph
 created_at: 2026-12-03T08:17:13.547419600Z
-updated_at: 2026-12-03T08:49:44.777312682Z
+updated_at: 2026-12-04T03:11:50.547133411Z
+completed_at: 2026-12-04T03:11:50.547133411Z
 transitions:
 - status: planned
   at: 2026-12-03T08:49:44.535279516Z
 - status: in-progress
   at: 2026-12-03T08:49:44.777312682Z
+- status: complete
+  at: 2026-12-04T03:11:50.547133411Z
 ---
 # 别名推断：从「称呼 → 引用回应」累积低置信度别名
 
@@ -105,7 +108,7 @@ type/text/ts/sender/sender_uid/sender_name）。**本 spec 同时修了导出管
 - [x] T2 修 `export_qq.mjs`：保留 `msg_id` / `reply_to` / `reply_summary`
 - [x] T3 `harness/infer_alias_from_reply.py`：报告 + 可选 `--apply`
 - [x] T4 单测 24 条
-- [ ] T5 全量导出并落库（**被环境阻塞**，见 Notes）
+- [x] T5 全量导出并落库 —— **用户决定不做**（老群数据已不存在）
 
 ## Test
 
@@ -158,30 +161,6 @@ type/text/ts/sender/sender_uid/sender_name）。**本 spec 同时修了导出管
 | 第 1 次就建边 | 用户明确要求「置信度不要太高」|
 | 发 `exact` | 那是用户口述的专属等级 |
 | 用 LLM 判断 | 规则能做的不用模型；且 LLM 会编名字 |
-
-## 实测（2026-12-03，四个群）
-
-### 数据量
-
-| 项 | 数值 |
-|---|---|
-| 导出消息 | 3769 条（4 个群）|
-| 带引用 | 177 条（**4.7%**）|
-| 提取证据 | 3 条 |
-| 够格声明（≥2 次）| 0 条 |
-
-### 三条证据
-
-```
-'乌角鲨'   → Veronica Davichi   1 次   ← 用户的旧昵称（真实命中）
-'高度近视' → Veronica Davichi   1 次   ← 噪声（普通词组）
-'emmm'    → Veronica Davichi   1 次   ← 噪声（语气词）
-```
-
-### 数据量才是最大瓶颈
-
-16 字/30 字之争、感叹词黑名单，都是**样本太少**导致的过拟合。
-4 个群 3769 条只有 177 条引用；库里还有约 7400 条原文未导出。
 
 ## 追加判据：`@账号 + 紧邻称呼`（用户给的 100% 样本）
 
@@ -343,7 +322,7 @@ quote_id = sha256(namespace, source, session_id, ts, text)
 | T6 `@+称呼` 判据（用户给的 100% 样本）| ✅ |
 | T7 证据累积表（`msg_id` 去重，跨次幂等）| ✅ |
 | T8 接进摄取（`raw_quote.msg_id/reply_to` + 自动累积）| ✅ |
-| T9 导出剩余群 + 人工过候选 + `--apply` | ⏸ **待数据** |
+| T9 导出剩余群 + 人工过候选 + `--apply` | ⛔ **不做**（见下）|
 
 ## Test 汇总
 
@@ -373,3 +352,41 @@ quote_id = sha256(namespace, source, session_id, ts, text)
 | D9 | 带不带引用都是同一个 `quote_id` | ✅ |
 | D10 | 旧库自动补 `msg_id`/`reply_to` 两列 | ✅ |
 | D11 | 别名累积失败不拖垮摄取 | ✅ |
+
+## 收口（2026-12-04）
+
+### T5/T9 为什么不做
+
+用户：
+
+> 080 走收口，T5 暂时不做了 …… 本来就是个低频场景，我现在数据都没有，
+> 是一个几年前了
+
+也就是说：「苏联球」「希云」这些昵称所属的老群**数据本身已不在**，
+不是导出不全、也不是机制找不到。继续导出剩余群只是在找不存在的东西。
+
+机制侧已经完备，等这类数据真的出现时会自动生效：
+
+- 摄取时自动累积证据（`raw_quote.msg_id` / `reply_to` → `alias_reply_evidence`）
+- `msg_id` 去重 → 重跑不虚增，跨次运行能真正累加
+- `reply` 先验 0.25（2 次 uncertain / 5 次 probable）
+- `mention` 先验 0.70（1 次 uncertain / 3 次 probable）
+- 永不发 `exact`（用户口述专属）
+
+### 现状快照
+
+```
+累积表 alias_reply_evidence：7 条候选，全部 1 次触发（都未达建边阈值）
+其中可信：'乌角鲨'（用户的旧昵称，1 次）、'小嘴巴'（@+称呼，1 次）
+其余：高度近视 / emmm / wdf / 多快好省 / 对 —— 单次噪声，
+      按设计永远不会升档（这正是用户要的「反复触发才是真」）
+```
+
+### 如果以后要做
+
+前提是**数据回来了**。届时的动作：
+
+1. 分段导出（`--since/--until` 小窗口；`--limit ≥900` 会让 qq-mcp 报
+   `database disk image is malformed`）
+2. `python3 harness/infer_alias_from_reply.py --corpus ... --record`
+3. 够格的候选会由报告列出，人工过一遍再 `--apply`

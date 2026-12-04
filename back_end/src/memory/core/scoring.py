@@ -67,6 +67,33 @@ def weighted_score(
     return float(relevance) * time_factor * imp_factor
 
 
+def normalize_importance(
+    values: list[float],
+    *,
+    min_span: float = 0.02,
+) -> list[float]:
+    """把 importance 在**当前候选集内**归一化到 0–1。
+
+    Args:
+        values: 候选卡的 importance。
+        min_span: 跨度下限。`max - min < min_span` 时全部返回 0.5。
+
+    Returns:
+        与输入等长的归一化值。
+
+    **为什么要 min_span**：候选集里所有卡 importance 几乎相同时，
+    直接 min-max 会把千分之一的差异放大成 0–1 —— 无中生有。
+    这时诚实地说「区分不出来」，统一给 0.5。
+    """
+    if not values:
+        return []
+    lo, hi = min(values), max(values)
+    span = hi - lo
+    if span < min_span:
+        return [0.5 for _ in values]
+    return [(v - lo) / span for v in values]
+
+
 def normalize_relevance(scores: list[float]) -> list[float]:
     """把任意正分线到 0–1，供 `weighted_score` 使用。
 
