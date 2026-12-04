@@ -525,6 +525,41 @@ def recall(
                 list_trace = {"list_mode": False,
                               "list_error": type(exc).__name__}
 
+        # 1.9) 空壳 query → 直接返回「太糊」+ 反问提示（spec 063 A）
+        #
+        # 优先级：B（列表模式）优先，A 只兜底。否则「最近有什么重要的事」
+        # 这种合法的列表查询会被 A 杀掉。
+        #
+        # 放在 encode 之前：空壳 query 不该付 embedding 的代价。
+        if not list_trace.get("list_mode"):
+            try:
+                from memory.core.query_content import (
+                    content_words,
+                    is_too_vague,
+                    vague_hint,
+                )
+
+                if is_too_vague(query, settings):
+                    return _finish(RecallResult(
+                        materials=[],
+                        trace={
+                            "empty_reason": "query_too_vague",
+                            "channels": {},
+                            "errors": {},
+                            "date_range": _range_dict(date_range),
+                            "time_unresolved": time_unresolved,
+                            "time_confidence": date_range.confidence,
+                            "vague": {
+                                "content_words": content_words(query, settings),
+                                "hint": vague_hint(query),
+                                "note": "query 里没有可定位的关键词，"
+                                        "不硬查（硬查会返回 25–53 条噪声）",
+                            },
+                        },
+                    ))
+            except Exception as exc:  # noqa: BLE001 - 增强项，失败走常规召回
+                logger.warning("空壳判定失败（忽略，走常规召回）: %s", exc)
+
         # 2) query 向量（事实源挂 → 503，不是空结果）
         encode = embedder or _default_embedder
         try:

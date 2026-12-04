@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: complete
 created: 2026-11-30
 priority: high
 tags:
@@ -7,12 +7,15 @@ tags:
 - quality
 - evaluation
 created_at: 2026-11-30T05:38:16.908995200Z
-updated_at: 2026-11-30T05:38:21.305711244Z
+updated_at: 2026-12-04T02:43:36.632888584Z
+completed_at: 2026-12-04T02:43:36.632888584Z
 transitions:
 - status: planned
   at: 2026-11-30T05:38:21.108083124Z
 - status: in-progress
   at: 2026-11-30T05:38:21.305711244Z
+- status: complete
+  at: 2026-12-04T02:43:36.632888584Z
 ---
 # 相关性提问的实测：主题型可用，模糊型不可用
 
@@ -128,7 +131,10 @@ transitions:
 - [x] T1 `harness/eval_topic_query.py`：主题型基准集（可测 P/R）
 - [x] T2 `harness/probe_vague_query.py`：模糊型定性观察
 - [x] T3 结论：主题型 0.724/0.818，模糊型不可用
-- [ ] T4 改进（A/B/C 三选一或组合）—— **需用户拍板**
+- [x] T4 改进 —— 用户拍板：**A + C 现在做，B 移交 spec 082**
+  - [x] 方向 A：空壳 query → `query_too_vague` + 反问提示
+  - [x] 方向 C：工具描述要求调用方先反问
+  - 方向 B（去噪 / 排序依据）已移交 `specs/082-list-mode-quality`，本 spec 不再跟踪
 
 ## Test
 
@@ -171,3 +177,73 @@ transitions:
 | 给模糊 query 硬凑一个 hit@5 | 没有 ground truth，凑出来的数字只会误导 |
 | 用 LLM 生成「假 ground truth」 | 那是循环论证（用模型判断模型） |
 | 现在就改召回逻辑 | A/B/C 三个方向倾向不同，需用户拍板 |
+
+## 落地（2026-12-04）
+
+用户拍板的优先级：
+
+```
+1. detect_list_intent 命中 → 走 B（列表模式），A 不介入
+2. 不命中 B，且实词为 0 → 走 A（query_too_vague + 反问提示）
+3. 其余 → 正常查询
+```
+
+### 方向 A：空壳识别
+
+新增 `core/query_content.py`：
+
+| 函数 | 作用 |
+|---|---|
+| `content_words(query)` | 切词后去掉泛词（`generic_terms`）、虚词/代词（`FUNCTION_WORDS`）、时间词 → 实词 |
+| `is_too_vague(query)` | 实词为 0 |
+| `vague_hint(query)` | 给用户的反问提示 |
+
+接在 `recall` 里，位置很关键：
+
+- **在列表模式之后** —— 否则「最近有什么重要的事」会被判空壳，杀掉合法的列表查询
+- **在 `encode` 之前** —— 空壳 query 不该付 embedding 的代价
+
+返回：
+
+```
+materials=[]
+trace.empty_reason = "query_too_vague"
+trace.vague.hint    = "你想找哪方面的事？给我个关键词就行"
+```
+
+### 方向 C：让调用方先澄清
+
+`memory_recall` 的 description 与 `INSTRUCTIONS` 都加了规则：
+用户只给空壳词时先反问。**服务端仍兜底**（A），两条腿 ——
+因为调用方不一定照做，也可能不是 LLM 在调。
+
+### 实测（11 条 query，全对）
+
+| query | 实词 | 判定 |
+|---|---|---|
+| 我记得有件事想不起来了 | 0 | 空壳 ✅ |
+| 最近有什么重要的事 | 0 | 空壳 ✅（但 B 优先，走列表）|
+| 上个月的 AI 那事 | `AI` | 正常 ✅ |
+| 之前的 bug 怎么修的 | `bug`、`修` | 正常 ✅ |
+| 乌角鲨最近在忙什么 | `乌`、`角鲨` | 正常 ✅ |
+| 关于记忆库的事 | `记忆`、`库` | 正常 ✅ |
+
+真库验证：
+
+```
+「我记得有件事想不起来了」 → materials=0, empty_reason=query_too_vague
+「最近有什么重要的事」     → materials=80, list_mode=True（A 未介入）
+「乌角鲨最近在忙什么」     → materials=65（正常图查询）
+```
+
+### 踩到的一个坑
+
+第一版泛词表漏了 `有件事` / `重要` / `值得` / `记住` 四个 ——
+它们被当成实词，导致 3 条 query 误判成「正常」。补进 `FUNCTION_WORDS` 后 11/11 全对。
+
+这类词**必须**在表里：它们是「我想知道点什么」的描述，不指向任何具体内容。
+
+### 测试
+
+`tests/test_063_vague_query.py` 22 条：实词判定（参数化 6 条模糊 + 4 条正常）、
+优先级（A 必须在 B 之后、在 encode 之前）、非致命、工具描述含规则、真库集成。
