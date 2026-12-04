@@ -21,12 +21,15 @@ uv run pytest -q              # 期望全绿
 ## 提交前必须跑
 
 ```bash
-# 一条命令跑完静态部分（不需要容器）
+# 一条命令复现 CI 的全部检查项（推荐，发版前必跑）
+bash harness/ci-local.sh
+
+# 静态部分（不需要容器）
 bash harness/verify_all.sh --static
 
 # 等价于
 cd back_end && uv run pytest -q
-python3 harness/check_spec.py       # 49 个 spec 的骨架与行数上限
+python3 harness/check_spec.py       # spec 的骨架与行数上限
 python3 harness/check_guide.py      # 文档提到的配置项/工具必须真实存在
 python3 harness/check_env_coverage.py   # .env.example 与 Settings 完全对齐
 python3 harness/scrub_privacy.py        # 不得有真实姓名/内网 IP/QQ 号
@@ -34,6 +37,16 @@ python3 harness/scrub_privacy.py        # 不得有真实姓名/内网 IP/QQ 号
 
 `--static` 之外的 `verify_all.sh` 还会跑真库验收（`verify_046/047`），
 需要容器与 LLM 网关。
+
+### 为什么必须有 `ci-local.sh`
+
+它比上面那组多一道 **「无外部服务时集成测试必须 skip」** 的门禁
+（`harness/check_offline_skips.py`）：把 Weaviate / embedding 地址指向黑洞端口，
+断言全量测试**没有 failed**。
+
+缺这道门的后果已经发生过一次：v0.1.1 发布时本地测试全绿就直接推送，
+而 CI 里没有 Weaviate/embedding —— 集成测试 fail，**连续 6 次推送全红**。
+本地有服务，那种错永远复现不了。
 
 ## 改动规格（spec）
 

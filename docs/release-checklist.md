@@ -1,5 +1,22 @@
 # 发布检查清单（v0.1.1）
 
+> ## 🚦 发版前必跑（不是可选）
+>
+> ```bash
+> bash harness/ci-local.sh
+> ```
+>
+> 它按 `.github/workflows/ci.yml` 的顺序跑五步并断言每步退出码：
+> 单元测试 / 无外部服务时不失败 / spec 骨架 / 文档与代码一致 /
+> 文档命令存在 / 工作区脱敏。
+>
+> **为什么必跑**：v0.1.1 发布时我「本地测试绿 → 直接发版」，
+> 结果**连续 6 次推送 CI 全红**。根因是 CI 的检查项比本地那次多，
+> 而集成测试在无 Weaviate/embedding 的 CI 里会 fail —— 本地有服务，
+> 永远复现不了。这条能挡住整批红。
+>
+> 跑完确认最后一行是 `✓ 全部步骤通过 —— 与 CI 的检查项一致`。
+
 对照 [spec 049](../specs/049-open-source-release/README.md) 的五道门与 A1–A7。
 **这张表只写「已验证 / 未验证」，不写期望。**
 
@@ -91,6 +108,7 @@ curl -s http://127.0.0.1:8765/health | python3 -m json.tool
 | **B9** | **导出 tar** | `dist/amarantine-admin-0.1.1-amd64.tar` → 290M |
 | **B10** | tar 可用 | `manifest.json` RepoTags = `amarantine-admin:0.1.1`，11 层 |
 | **B13** | 发布说明入库 | `docs/release-notes/v0.1.1.md`，与 `gh release view` 的 body 逐字一致（已 diff 核对）|
+| **B14** | **发版前跑了 ci-local.sh** | `bash harness/ci-local.sh` → 五步全 ✓ |
 
 ### B9/B10 的校验和
 
