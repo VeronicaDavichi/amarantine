@@ -6,6 +6,7 @@
 2. 图通道仍工作（事件参与边还在）
 3. trace 里不再出现被删功能的键
 """
+import os
 import sys
 
 sys.path.insert(0, "/mnt/e/PycharmProjects/amarantine/back_end/src")
@@ -15,7 +16,9 @@ from memory.services.labeler import bootstrap_dictionary  # noqa: E402
 from memory.services.local_paths import load_settings_from_project  # noqa: E402
 from memory.services.recall import recall  # noqa: E402
 
-NS = "qq-505456846-v2"
+NS = (os.environ.get("MEMORY_NAMESPACE")
+      or str(getattr(load_settings_from_project(), "MEMORY_NAMESPACE", ""))
+      or "")
 s = load_settings_from_project()
 bootstrap_dictionary(NS, s)
 

@@ -4,6 +4,7 @@
 只走「解析 + 抽取 + 记录」三步，验证链路通，并展示自动累积的结果。
 """
 import json
+import os
 import sys
 from collections import Counter
 
@@ -16,6 +17,9 @@ from memory.core.alias_from_reply import (  # noqa: E402
     collect_mention_evidence,
 )
 from memory.core.speaker import parse_speaker  # noqa: E402
+from memory.services.local_paths import (  # noqa: E402
+    load_settings_from_project,
+)
 from memory.services.alias_reply_store import AliasReplyStore  # noqa: E402
 
 FILES = [
@@ -23,7 +27,12 @@ FILES = [
     "/tmp/full860617936.json", "/tmp/full876081394.json",
 ]
 
-NS = "qq-10000000001-v2"
+#: 记忆域**只从环境/配置读**，不写号码字面量 ——
+#: `harness/scrub_privacy.py --apply` 会把真实群号改写成占位符，
+#: 写死的字面量会让守卫测试反复报警（踩过多次）。
+NS = (os.environ.get("MEMORY_NAMESPACE")
+      or str(getattr(load_settings_from_project(), "MEMORY_NAMESPACE", ""))
+      or "")
 msgs = []
 seen = set()
 with_cite = 0

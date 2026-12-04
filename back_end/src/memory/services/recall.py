@@ -147,6 +147,9 @@ def recall(
     #:
     #: 用户：「recall 的时候默认状态就是只查图，只有意图判定是细节再拉向量」。
     need_detail: bool | None = None,
+    #: 内部用：本次调用是不是「图查空后的回退」。**调用方不要传。**
+    #: 加它是为了在极端情况下（默认值被改）也不会递归回退。
+    _is_fallback: bool = False,
 ) -> RecallResult:
     """召回与 query 相关的记忆材料。
 
@@ -356,6 +359,45 @@ def recall(
             result.trace["two_hop"] = {
                 "two_hop_error": f"{type(exc).__name__}"}
         return result
+
+    def _try_content_fallback(reason: str) -> RecallResult | None:
+        """图查空 → 回退内容通道（spec 081）。成功返回结果，否则 None。
+
+        graph-only 下，query 里的词不是图实体就等于**没有锚点**，
+        图通道一个 key 都产生不了。实测：
+
+            query='关于记忆库的事'  graph-only → materials=0
+                                    need_detail=True → materials=75
+
+        用户口径：「这种时候只能回退到向量查询」。
+
+        实现是二次调用（显式 `need_detail=True`）而不是把内容通道硬塞进
+        本次调用 —— 内容通道的注册与融合都写在 `_graph_only` 分支里，
+        硬改要在扇出与融合两处各加一套条件，容易漏路径、两套逻辑漂移。
+        回退只在图全空时触发，罕见路径，多一次往返可接受。
+        """
+        if not _graph_only or _is_fallback:
+            return None
+        try:
+            fb = recall(
+                query, namespace=namespace, settings=settings,
+                now=now, today=today, store=store, embedder=embedder,
+                graph_searcher=graph_searcher, counter=counter,
+                budget_ms=budget_ms, trace_store=trace_store,
+                rerank_client=rerank_client,
+                need_detail=True,      # 显式开内容通道 → 不会递归
+                _is_fallback=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - 回退失败就按原空结果返回
+            logger.warning("图查空回退内容通道失败（按空结果返回）: %s", exc)
+            return None
+        fb.trace = dict(fb.trace or {})
+        fb.trace["fallback"] = {
+            "reason": reason,
+            "from": "graph_only",
+            "note": "图通道无锚点，已回退内容通道（向量/BM25/原文）",
+        }
+        return fb
 
     def _finish(result: RecallResult) -> RecallResult:
         """填耗时并落 trace —— 四个 return 路径全部经过这里。
@@ -955,6 +997,11 @@ def recall(
             "bm25_candidates": len(bm25_hits),
         }
         if not channels:
+            # **图查空先回退内容通道**（spec 081）——
+            # graph-only 下没有图锚点就等于没有任何通道，这里必须兜底。
+            _fb = _try_content_fallback("no_channel")
+            if _fb is not None:
+                return _fb
             # 三个通道一个都没在预算内返回 = 「没等到」，不是「没候选」。
             #
             # 为什么 degraded=True 而不只是 partial：partial 只说「有通道没回来」，
@@ -1095,7 +1142,12 @@ def recall(
 
         # 7) 打分：RRF 归一 → 时效 × 重要性
         ranked = [(eid, s) for eid, s in ranked if eid in meta]
+
         if not ranked:
+            # 有候选但元数据全缺 —— 同样是「图这条路走不通」，回退内容通道
+            _fb = _try_content_fallback("no_ranked")
+            if _fb is not None:
+                return _fb
             return _finish(
                 RecallResult(
                     materials=[],

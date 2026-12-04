@@ -32,6 +32,22 @@
 - 有严格配额（总上限、每邻居上限）
 
 否则会像 spec 069 C 那样稀释排名。
+
+## 扩散范围的硬规则（spec 081）
+
+用户：
+
+> 二跳的逻辑应该不对锚点的一级查询结果以外的数据做二跳，
+> 举例 a e 是锚点，a-b-c-d-e，二跳只对 a b d e 做，c 就不用做二跳了
+
+即**只从「锚点 + 它们的一级邻居」扩散，中段节点不扩**。
+
+现在的 Cypher 天然满足（种子是一级结果，二跳结果不会再当种子），
+但这是巧合般成立。所以：
+
+- 提供 `exclude_ids`，多跳时把已扩过的结果传进来
+- 单测钉住「被 exclude 的 id 不会出现在种子里」
+- 单测钉住「二跳结果的 id 不会在同一调用里被当成种子」
 """
 
 from __future__ import annotations
@@ -178,6 +194,13 @@ def expand_two_hops(
     max_seeds: int = DEFAULT_MAX_SEEDS,
     driver: Any | None = None,
     neighbor_limit: int = 2000,
+    #: 不该当种子的事件 id（spec 081）。
+    #:
+    #: 用户规则：「二跳只对**锚点 + 锚点的一级查询结果**做，
+    #: 中段节点不做二跳」。现在单次调用结构上已经满足（结果不会再当种子），
+    #: 但这是**巧合般成立** —— 将来做多跳时，把已扩过的结果传进来，
+    #: 才能保证不从中段扩散。传了就一定被剔除。
+    exclude_ids: Iterable[str] | None = None,
 ) -> TwoHopResult:
     """从种子事件扩两跳，返回第二跳的事件（**带关系类型**）。
 
@@ -190,6 +213,14 @@ def expand_two_hops(
         `TwoHopResult`。失败返回带 error 的空结果。
     """
     seeds = [str(s) for s in dict.fromkeys(seed_ids or []) if str(s or "")]
+    # **不许从中段扩散**（spec 081，用户规则）：
+    # 只从「锚点 + 锚点的一级结果」出发；二跳结果永远不进种子。
+    banned = {str(x) for x in (exclude_ids or []) if str(x or "")}
+    if banned:
+        before = len(seeds)
+        seeds = [x for x in seeds if x not in banned]
+        if len(seeds) != before:
+            logger.debug("两跳种子剔除 %d 个中段节点", before - len(seeds))
     if not seeds:
         return TwoHopResult()
     seeds = seeds[: int(max_seeds)]
