@@ -158,7 +158,8 @@ services:
         # Docker Hub 不可达时指到镜像站：
         #   DOCKER_BASE_IMAGE=docker.m.daocloud.io/library/python:3.12-slim docker compose up -d
         BASE: ${DOCKER_BASE_IMAGE:-python:3.12-slim}
-    image: amarantine-admin:dev
+    # 发布时用 AMARANTINE_VERSION 覆盖（`AMARANTINE_VERSION=0.1.1 docker compose build`）
+    image: amarantine-admin:${AMARANTINE_VERSION:-dev}
     container_name: amarantine-admin
     ports:
       - "8765:8765"

@@ -1077,7 +1077,7 @@ def create_app(
 
     app = FastAPI(
         title="amarantine memory admin",
-        version="0.1.0",
+        version="0.1.1",
         docs_url=None,      # 不给未认证的 Swagger
         redoc_url=None,
         openapi_url=None,

@@ -20,6 +20,7 @@ intensity(E, D) = E 在 D 日的提及次数 / D 日抽取到的实体总数
 3. 极端值：会不会被刷屏词霸占
 """
 import json
+import os
 import sys
 import urllib.request
 from collections import Counter, defaultdict
@@ -32,7 +33,12 @@ from memory.services.weaviate_store import COLLECTION
 
 s = load_settings_from_project()
 base = str(s.WEAVIATE_URL).rstrip("/")
-NS = "qq-10000000001-v2"
+#: 记忆域**只从环境/配置读**，不写号码字面量 ——
+#: `harness/scrub_privacy.py --apply` 会把真实群号改写成占位符，
+#: 写死会让守卫测试反复报警。
+NS = (os.environ.get("MEMORY_NAMESPACE")
+      or str(getattr(load_settings_from_project(), "MEMORY_NAMESPACE", ""))
+      or "")
 
 
 def gql(q):

@@ -1,4 +1,4 @@
-# 发布检查清单（v0.1.0）
+# 发布检查清单（v0.1.1）
 
 对照 [spec 049](../specs/049-open-source-release/README.md) 的五道门与 A1–A7。
 **这张表只写「已验证 / 未验证」，不写期望。**
@@ -68,3 +68,73 @@ curl -s http://127.0.0.1:8765/health | python3 -m json.tool
 - 单机单租户；`namespace` 不是鉴权边界；单 `ADMIN_TOKEN`；默认无 TLS
 - 中文群聊优先，英文语料未验证
 - 仓库不含任何语料；`data/`、`corpus/`、`backups/` 全部 gitignored
+
+---
+
+# v0.1.1 增量（2026-12-04）
+
+本次只列**与 v0.1.0 不同**或**需要重新验证**的项。v0.1.0 已验过的基线能力
+（备份/还原、schema 迁移、脱敏、CI）不重复列，改动未触及它们。
+
+## 已验证
+
+| 编号 | 验收 | 证据（命令 → 结果） |
+|---|---|---|
+| **B1** | 全量测试 | `.venv-linux/bin/python3 -m pytest -q` → **2374 passed** |
+| **B2** | spec 骨架一致 | `python3 harness/check_spec.py` → 82 个全绿 |
+| **B3** | 工作区脱敏 | `harness/scrub_privacy.py --check` → 0 处待替换 |
+| **B4** | 版本号统一 | `core/tools.SERVER_VERSION` 与 FastAPI `version` 均 0.1.1 |
+| **B5** | **amd64 镜像构建** | `bash harness/release-build.sh 0.1.1` → 构建成功 |
+| **B6** | **镜像内代码是本版** | 容器内 `SERVER_VERSION` → `0.1.1` |
+| **B7** | **镜像架构** | `docker inspect -f '{{ .Architecture }}'` → `amd64` |
+| **B8** | **OCI 版本标签** | `org.opencontainers.image.version` → `0.1.1` |
+| **B9** | **导出 tar** | `dist/amarantine-admin-0.1.1-amd64.tar` → 290M |
+| **B10** | tar 可用 | `manifest.json` RepoTags = `amarantine-admin:0.1.1`，11 层 |
+
+### B9/B10 的校验和
+
+```
+sha256  6a93c63439685db7abaa955f989362c45d253200da98025d60eb152b4f62ec0e
+file    dist/amarantine-admin-0.1.1-amd64.tar
+size    290M
+```
+
+部署机导入：
+
+```bash
+docker load -i amarantine-admin-0.1.1-amd64.tar
+docker run --rm amarantine-admin:0.1.1 python -c \
+  "from memory.core.tools import SERVER_VERSION; print(SERVER_VERSION)"
+```
+
+## 未验证（本轮做不到 / 需干净机器）
+
+| 编号 | 验收 | 为什么本机做不到 |
+|---|---|---|
+| B5' | Docker Hub 直连构建 | `registry-1.docker.io` 不可达（i/o timeout），用的是镜像站 `docker.m.daocloud.io` |
+| B11 | PyPI 直连构建 | `files.pythonhosted.org` 超时；本轮靠**已有构建缓存**跳过 `apt+pip install uv` 层 |
+| B12 | 部署机实跑 | 没有干净的 amd64 机器；tar 只验到结构与架构 |
+
+### B11 的说明（重要，别被「构建成功」误导）
+
+本轮构建**命中缓存**：`apt-get install curl` 与 `pip install uv==0.11.13`
+两层复用了 `amarantine-admin:dev` 既有的层。
+
+第一轮我失败过 —— 因为把 `LABEL/ENV` 写在 `FROM` 之后，改变了镜像 config，
+导致其后所有 RUN 层失效、必须重跑 apt+pip，于是撞上 PyPI 超时。
+把版本标签挪到文件末尾后才成功。
+
+**所以准确表述是**：「本机用镜像站基础镜像 + 已有依赖缓存，可构建出 amd64 镜像」；
+「在完全无缓存的干净环境里从零构建」未在本机验证 —— 那需要能连 PyPI 的网络。
+
+## 本轮改动要点（给发布说明用）
+
+- 默认只查图（`need_detail` 入参）+ 图查空自动回退内容通道
+- 空壳提问识别 + 列表模式
+- 别名从对话结构自动累积（低置信度起步、反复触发升档）
+- 会话身份 `qq-g-*` / `qq-p-*`
+- importance 由「当日提及占比」加成，跨度 0.135 → 0.355
+- 删除预定义语义关系分支（四条边实测全 0，改用事件桥接）
+- 修复召回计数从未写入（第 9 个「组件在、接线没接」）
+
+详细条目见 `CHANGELOG.md` 的 `[0.1.1]`。

@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 SERVER_NAME = "amarantine-memory"
-SERVER_VERSION = "0.1.0"
+SERVER_VERSION = "0.1.1"
 PROTOCOL_VERSION = "2024-11-05"
 
 #: M1 阶段的精简版 instructions；E3 换成从 guide 生成

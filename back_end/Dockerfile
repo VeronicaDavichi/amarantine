@@ -63,3 +63,13 @@ HEALTHCHECK --interval=15s --timeout=3s --start-period=25s --retries=5 \
     CMD curl -fsS "http://127.0.0.1:8765/health?deps=0" || exit 1
 
 CMD ["python", "-m", "memory.entrypoints.admin_http"]
+
+# ---- 发布元信息（**必须在最后**）----
+# 放在 FROM 之后会改变镜像 config，使其后的 RUN 层全部失效 ——
+# apt-get + pip install uv 每次都要重跑（实测踩过：PyPI 超时导致构建失败）。
+# 放末尾则依赖层缓存完整保留，只有最后这两层重建。
+ARG APP_VERSION=dev
+LABEL org.opencontainers.image.title="amarantine memory admin" \
+      org.opencontainers.image.version="${APP_VERSION}" \
+      org.opencontainers.image.description="自托管长期记忆服务（Weaviate + Neo4j + SQLite）"
+ENV AMARANTINE_VERSION=${APP_VERSION}
