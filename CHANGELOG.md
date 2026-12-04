@@ -3,6 +3,10 @@
 本项目用 [LeanSpec](specs/) 记录设计决策，本文件只记**对使用者可见**的变化。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)：`MAJOR.MINOR.PATCH`。
 
+> 分工：本文件记**改了什么**（按版本累积）；
+> [`docs/release-notes/`](docs/release-notes/) 记**怎么用、有什么限制**
+> （每版一份，与 GitHub Release 正文逐字一致，含「未验证」的诚实披露）。
+
 ## [0.1.1] - 2026-12-04
 
 > **发布包含 Docker 镜像**：`bash harness/release-build.sh 0.1.1`

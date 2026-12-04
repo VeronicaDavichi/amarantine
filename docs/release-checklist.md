@@ -90,6 +90,7 @@ curl -s http://127.0.0.1:8765/health | python3 -m json.tool
 | **B8** | **OCI 版本标签** | `org.opencontainers.image.version` → `0.1.1` |
 | **B9** | **导出 tar** | `dist/amarantine-admin-0.1.1-amd64.tar` → 290M |
 | **B10** | tar 可用 | `manifest.json` RepoTags = `amarantine-admin:0.1.1`，11 层 |
+| **B13** | 发布说明入库 | `docs/release-notes/v0.1.1.md`，与 `gh release view` 的 body 逐字一致（已 diff 核对）|
 
 ### B9/B10 的校验和
 
