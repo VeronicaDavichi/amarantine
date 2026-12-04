@@ -23,7 +23,7 @@ FILES = [
     "/tmp/full860617936.json", "/tmp/full876081394.json",
 ]
 
-NS = "qq-505456846-v2"
+NS = "qq-10000000001-v2"
 msgs = []
 seen = set()
 with_cite = 0

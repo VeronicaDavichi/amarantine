@@ -1,6 +1,6 @@
 # 配置项参考
 
-由 `harness/gen_config_doc.py` 从 `back_end/config.py` 自动生成，共 **149** 项。
+由 `harness/gen_config_doc.py` 从 `back_end/config.py` 自动生成，共 **131** 项。
 
 > **注释为空的项表示源码里没写说明** —— 不是这里漏了。
 > 修改任何一项前先读对应 spec；标「不要改」的项改动会破坏数据一致性。
@@ -126,7 +126,7 @@
 |---|---|---|
 | `CONTEXT_TOKEN_BUDGET` | `3000` |  |
 
-## 其他（98 项）
+## 其他（80 项）
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
@@ -153,17 +153,10 @@
 | `GRAPH_HUB_DEGREE` | `8` |  |
 | `GRAPH_TIMEOUT_MS` | `200` | ---------- 召回：超时 ----------；: 图通道超时。 |
 | `GUIDE_CHECK_CRON` | `'0 9 * * 1'` | ---------- 运维 ---------- |
-| `HIERARCHY_ENABLED` | `True` | ---------- 层级查询（spec 071）----------；；按边上的 subordination（从属矢量）走一层，找「只涉及锚点、；不涉及另一端」的卡 —— 那是内容相似度找不到的。；；**只在 query 有层级触发词时启用**（下级/上级/子项/包含/属于…）。；无条件扩展 = 噪声放大器（spec 069 C 的教训）。 |
-| `HIERARCHY_LIMIT` | `30` | : 最多返回几条 |
-| `HIERARCHY_MIN_SUBORDINATION` | `0.3` | : 低于此从属值视为平级，不走 |
 | `IDENTITY_DIR` | `Field(default='')` | 权威成员表目录（`export_qq_identities.py` 的产物）。留空用默认位置。 |
 | `IMAGE_CAPTION_ENABLED` | `False` | ---------- 图片视觉概括（spec 056）----------；；**只在实时入口生效**：历史灌入不追溯（实测历史图只有 1% 能定位到文件）。；关掉时行为与没有这个特性完全一致：图片消息只存 `[图片] <hash>` 占位符。 |
 | `IMAGE_CAPTION_MAX_TOKENS` | `1500` | : 概括结果长度上限。；:；: **不能用小值**：带 thinking 的模型（deepseek-v4-flash 等）会把思考；: 也算进 max_tokens，320 会让它「想完就没额度输出」，直接空返回。；: 实测 320 时 3 张图失败 2 张，1500 时 3/3 成功。；: 提示词本身要求 40 字内，这里给宽松额度只为容纳思考过程。 |
 | `IMAGE_CAPTION_TIMEOUT_MS` | `60000` | : 单张图概括的超时。视觉模型比纯文本慢，别用 LLM_TIMEOUT_MS 卡太死。 |
-| `INTERSECTION_BASE_WEIGHT` | `0.6` | : 边强度乘这个权重当最终分。；:；: 边强度 0.98 是「关系很强」，不代表「这张卡最该回答当前问题」。；: 直接拿 0.98 当最终分会压过内容相似度（通常 0.4-0.7）。；: 乘 0.6 让它在「补充位」而不是「霸榜位」。 |
-| `INTERSECTION_ENABLED` | `True` | ---------- 交集查询（spec 070）----------；；「A 和 B 之间有 0.8 的关系」这件事**本身就是证据**，与「某个内容；与 query 像」是不同类型的信号。所以它是独立通道，进 RRF 平级投票。；；用户口径的排序键是**边强度本身**（「权重按自身数据出」）。 |
-| `INTERSECTION_LIMIT` | `50` | : 最多返回几条 |
-| `INTERSECTION_MIN_CONFIDENCE` | `0.0` | : 低于此强度的关系不用 |
 | `INVERTED_RERANK_ENABLED` | `True` | ---------- 倒排精排（spec 059）----------；；rerank 不可用时的降级精排：用 BM25 分数重排候选。；；**为什么需要**：RRF 只看名次、丢掉各路分数；而 BM25 分含词频/IDF/；长度归一化，比「第几名」有信息量。cross-encoder 在 CPU 上跑不动；（实测 50 条 5.6 秒 vs 800ms 预算），没有它时这是唯一的精排手段。；；与 rerank 互斥：rerank 成功就用它，失败/关闭才走倒排。 |
 | `INVERTED_RERANK_MIX` | `0.25` | : 倒排权重 0–1。0 = 纯 RRF 顺序（等于不启用），1 = 纯倒排。；:；: 不能给 1.0：只有被倒排召回的卡有 BM25 分，向量/图独家的卡分是 0，；: 纯倒排会把它们全踹到最后 —— 丢掉语义召回的价值。 |
 | `ISLAND_MAX_NEIGHBORS` | `0` | : 孤岛判定（spec 022）：事件级邻域 <= 此值视为孤立子图。；:；: **0 = 关闭（默认）**，与 `GRAPH_HUB_DEGREE` 的 `0=关` 惯例一致。；: 关闭的理由不是「没做完」，是「冷启动阶段数据少，孤立是常态而非异常」——；: 建议等 namespace 有 50+ 条真实记忆后再设为 2。 |
@@ -205,11 +198,6 @@
 | `SATELLITE_RELIABILITY_AT_ONE` | `0.1` |  |
 | `SATELLITE_RELIABILITY_AT_ZERO` | `0.9` | ---------- f(attention)：可靠性阈值曲线（spec 076 修正）----------；；用户：「延伸的时候判定有多大可靠性这里建立一条边，**不限制数量**，；当边可靠性低于 f(attention) 后，该边自动丢弃，；f(attention) 应该是一个关于 attention 的**指数下降型函数**」。；；f(t) = at_zero · exp(-k·t)，  k = ln(at_zero / at_one)；；默认 at_zero=0.9 / at_one=0.1 → k≈2.197：；；attention  0.0   0.3   0.5   0.7   1.0；f          0.90  0.47  0.30  0.19  0.10；；所以 **attention 越高，能活下来的弱边越多** —— 这正是预期倾向。 |
 | `SELF_QQ` | `Field(default='')` | ---------- 「我是谁」 ----------；；登录语料用的账号（QQ 号）。设了它，系统才知道记忆里哪个账号是「本人」：；群名片天天变，只有 uid 是稳的，所以这里给 QQ 号、由成员表反查 uid。 |
-| `SEMANTIC_EXPAND_ENABLED` | `False` | ---------- 语义边扩展（spec 069 C）----------；；从 query 识别的实体出发，走 OWNS/MAINTAINS/DEPENDS_ON/COLLABORATES_WITH，；找到相关实体后再**进向量库搜索**，结果分**乘**边强度。；；用户的设计（原话）：「语义边带出来的信息要再进向量库搜索，；其向量值需要乘语义边强度，语义边强度很低的直接就别乘了，；反正也 hit 不到它」。；；**默认关（2026-12-01 实测后改）**：7 个 query 的开关对比显示，；开着会「新增 3 条、挤掉 20 条」，净负向。所有参数组合（hits 3–30、；max 1–3、conf 0.6–0.8）都是负的。；；根因是结构性的：扩展找的是「关系人的**所有**卡」，而那些卡对；「关于 X 的事」这类 query 是噪声；同时它占 RRF 第 5 路的权，；稀释了原本正确的排名。；；正确的方向是**交集**（卡要同时涉及 query 实体和扩展实体），；不是「关系人的所有事」。见 spec 069 Notes。 |
-| `SEMANTIC_EXPAND_HITS` | `30` | : 每个扩展实体的向量搜索取几条 |
-| `SEMANTIC_EXPAND_LIMIT` | `20` | : 图上最多取几个邻居候选（按强度降序） |
-| `SEMANTIC_EXPAND_MAX` | `3` | : 实际去搜索的实体数上限（每个一次向量搜索，3 个在预算内可控） |
-| `SEMANTIC_EXPAND_MIN_CONFIDENCE` | `0.6` | : 低于此强度的边**直接跳过**，不发起向量搜索（省延迟） |
 | `SQLITE_WAL` | `True` |  |
 | `SUBORDINATION_LABEL_ENABLED` | `True` | : 是否让 LLM 判从属值（spec 071 抽取）。关掉则只用谓词默认值。；:；: 用 getattr 读的地方给了默认 True，但**必须在 Settings 里落字段** ——；: 否则它不出现在 config-reference、也不受 .env 控制，等于隐形开关。 |
 | `TOKENIZER` | `'cl100k_base'` |  |
@@ -218,12 +206,6 @@
 | `TWO_HOP_SEEDS` | `5` | : 最多从几张已命中的卡出发 |
 | `TWO_HOP_TOTAL` | `60` | : 总配额 —— 防止一个人的几百件事全被拉进来 |
 | `TYPES_VOCAB` | `Field(default_factory=list)` | ---------- 标签 ---------- |
-| `UNION_EXPANSION_ANCHORS` | `5` | : 用前几张命中卡当锚点 |
-| `UNION_EXPANSION_ENABLED` | `True` | ---------- 并集扩展（spec 070）----------；；用户口径：边强度 0.8，目标内容相似度 0.8 → 最终 **0.64**（0.8 × 0.8）。；；**锚点是已命中的卡**，不是 query 实体 —— 这是 spec 069 C 失败后修正的；关键。从「已证明与 query 相关的内容」出发，相关性才能传导。；；**不进 RRF**：它是相关性传导，不是独立证据。与主结果按 event_id；取 max 合并，避免同一张卡被重复投票（那是 069 C 稀释排名的机制）。 |
-| `UNION_EXPANSION_HITS` | `20` | : 每个目标的向量搜索取几条 |
-| `UNION_EXPANSION_LIMIT` | `20` | : 图上最多取几个目标实体 |
-| `UNION_EXPANSION_MAX` | `3` | : 实际去搜索的目标实体数（每个一次向量搜索） |
-| `UNION_EXPANSION_MIN_CONFIDENCE` | `0.6` | : 低于此强度的边不扩 |
 | `USER_DIRECTIVE_DAILY_MAX` | `20` | ---------- 语言信号（C.B13 v0.11 形态） ---------- |
 | `VECTOR_TIMEOUT_MS` | `800` | : 向量通道超时。**不是** `COLD_QUERY_P95_MS` 的镜像 ——；: 它对齐的是 ADR C.B12 里那个 800ms 的**优化目标**，不是 3s 的 SLA。；: 超时值是「一次 HTTP 等多久算异常」，SLA 是「整次查询多久算不可接受」，；: 两者不该相等：把这里也改成 3000 会让单通道卡 3 秒，整次查询直接贴 SLA。 |
 | `W_IMP_BASE` | `0.8` |  |

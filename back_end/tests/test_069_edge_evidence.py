@@ -219,22 +219,6 @@ def test_alias_cypher_accumulates_evidence() -> None:
 def test_alias_cypher_no_longer_overwrites_confidence() -> None:
     """`ON MATCH SET r.confidence = item.confidence` 正是「全是 1.0」的来源。"""
     assert "r.confidence = item.confidence" not in GO.APPEND_ALIAS_CYPHER
-
-
-def test_relation_writer_reuses_the_same_accumulation() -> None:
-    """`build_relations.write_cypher` 必须复用同一份累加逻辑。
-
-    各写一份的下场：线上按饱和公式算，重跑一次脚本又被打回常量 0.6。
-    """
-    br = _build_relations_module()
-    for predicate in ("OWNS", "MAINTAINS", "COLLABORATES_WITH", "DEPENDS_ON"):
-        cypher = br.write_cypher(predicate)
-        assert "prior_confidence" in cypher
-        assert "exp(-(obs - 1.0) / $tau)" in cypher
-        assert f"MERGE (h)-[r:{predicate}]->(t)" in cypher
-        assert "r.confidence = item.confidence" not in cypher
-
-
 def test_predicate_is_validated() -> None:
     """关系类型是拼进 Cypher 的，必须挡掉非法标识符（注入面）。"""
     with pytest.raises(ValueError):
@@ -385,16 +369,6 @@ def test_with_evidence_does_not_mutate_input() -> None:
 
 
 # ============================================================ 4. 真库验证
-
-
-def _build_relations_module():
-    path = REPO_ROOT / "harness" / "build_relations.py"
-    spec = importlib.util.spec_from_file_location("br069", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def _neo4j_or_skip():
     """连不上就 skip（本机必须有，要看到 passed 不是 skipped）。"""
     neo4j = pytest.importorskip("neo4j", reason="没装 neo4j 驱动")
@@ -502,54 +476,6 @@ def test_real_alias_edge_is_idempotent_on_replay() -> None:
         assert after["evidence"] == before["evidence"]
         assert after["count"] == before["count"] == 2
         assert after["confidence"] == pytest.approx(before["confidence"])
-    finally:
-        _cleanup(driver, namespace)
-        driver.close()
-
-
-def test_real_relation_edge_uses_same_formula() -> None:
-    """`build_relations` 那条路径（按 kind+key 匹配）也按同一公式累加。"""
-    _settings, driver = _neo4j_or_skip()
-    namespace = f"edge069_{uuid.uuid4().hex[:8]}"
-    br = _build_relations_module()
-    try:
-        with driver.session() as session:
-            session.run(
-                "MERGE (p:Person {namespace: $ns, key: 'acct_t069'}) "
-                "SET p.name = '测试人069'",
-                ns=namespace,
-            ).consume()
-            session.run(
-                "MERGE (e:Entity {namespace: $ns, key: 'ent_t069'}) "
-                "SET e.name = '测试物069', e.kind = 'topic'",
-                ns=namespace,
-            ).consume()
-            for idx, event_id in enumerate(
-                ("evt_0000000000000011", "evt_0000000000000012"), start=1
-            ):
-                payload = [{
-                    "head": "测试人069", "tail": "测试物069",
-                    "label": "probable", "confidence": 0.8,
-                    "evidence": [event_id], "source": "llm",
-                    "head_kind": "Person", "head_key": "acct_t069",
-                    "tail_kind": "Entity", "tail_key": "ent_t069",
-                }]
-                session.run(
-                    br.write_cypher("OWNS"), namespace=namespace, items=payload,
-                    created_at=f"2026-12-0{idx}T00:00:00+00:00",
-                    tau=DEFAULT_TAU,
-                ).consume()
-            record = session.run(
-                "MATCH (h {namespace: $namespace})-[r:OWNS]->(t {namespace: $namespace}) "
-                "RETURN r.evidence_count AS count, r.confidence AS confidence, "
-                "       r.prior_confidence AS prior", namespace=namespace,
-            ).single()
-        row = dict(record)
-        assert row["count"] == 2
-        assert row["prior"] == pytest.approx(0.8)
-        assert row["confidence"] == pytest.approx(
-            saturating_confidence(0.8, 2, DEFAULT_TAU), abs=1e-12
-        )
     finally:
         _cleanup(driver, namespace)
         driver.close()

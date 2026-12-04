@@ -353,7 +353,7 @@ bash harness/wake.sh            # 起 4 个容器 + 探活（最多 90s）
 bash harness/wake.sh --relay    # 顺便检查 Windows 侧 LLM 中继 3001
 ```
 
-需要跑 LLM 的脚本（`build_relations --use-llm`、`make_labeling_data --senses-llm`、
+需要跑 LLM 的脚本（`make_labeling_data --senses-llm`、
 `import_chat`）**先 wake，再跑**，否则会看到大量的
 `LLM 请求失败: Connection timed out` 或 `[Errno 111]`。
 

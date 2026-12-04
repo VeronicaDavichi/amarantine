@@ -1,5 +1,5 @@
 ---
-status: complete
+status: archived
 created: 2026-12-01
 priority: high
 tags:
@@ -7,7 +7,7 @@ tags:
 - schema
 - recall
 created_at: 2026-12-01T04:12:49.121436200Z
-updated_at: 2026-12-02T09:54:30.320144329Z
+updated_at: 2026-12-04T01:34:27.049029593Z
 completed_at: 2026-12-02T09:54:30.320144329Z
 transitions:
 - status: planned
@@ -16,6 +16,8 @@ transitions:
   at: 2026-12-01T04:12:55.222124517Z
 - status: complete
   at: 2026-12-02T09:54:30.320144329Z
+- status: archived
+  at: 2026-12-04T01:34:27.049029593Z
 ---
 # 从属矢量：给边加一个与强度正交的维度
 
@@ -235,3 +237,24 @@ T2/T3/T4（2026-12-01）。T1 地基（`core/subordination.py`）未改一个字
    修法：`detect_direction(query, known_names=...)` 先把实体名挖掉。
 3. **`APPEND_PERSON_CYPHER` 用 `CREATE`** —— 每次重写图宾格方向会累积边
    （既有行为，未改，靠召回时 `DISTINCT` 去重）。
+
+## ⛔ 已废弃（2026-12-04）
+
+本 spec 描述的**预定义语义谓词分支**已整体删除。原因：
+
+- 活动域 `qq-10000000001-v2` 实测：`OWNS` / `MAINTAINS` / `DEPENDS_ON` /
+  `COLLABORATES_WITH` 四条边 **全部是 0 条**（全库仅旧域 `qq-10000000001`
+  有 79 条，未被使用）
+- 因此本 spec 的 4 个消费方（交集 / 并集扩展 / 层级 / 语义扩展）全部**空转**：
+  代码在、查询在，但永远返回空，且不报错
+
+替代方向（用户决策）：**用事做桥接**，不预计算实体间关系。
+
+```
+(A)-[INVOLVES]->(Event)-[INVOLVES]->(B)
+```
+
+「A 和 B 有什么关系」= 他们共同参与了多少件事、哪几件。
+好处：每件事天然带主宾，不受固定谓词表限制，每次都有原文依据。
+
+删除清单见 `specs/080-alias-from-reply` 与本次提交说明。

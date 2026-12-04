@@ -87,7 +87,6 @@ from dataclasses import dataclass, field
 from memory.config import Settings
 from memory.core.edge_confidence import DEFAULT_TAU
 from memory.core.entity_key import key_for
-from memory.core.subordination import SubordinationError, check_edge
 from memory.services.person_key import resolve_person_key
 from memory.models.event_card import ALIAS_CONFIDENCE, AliasClaim, EventCard
 from memory.services.labeler import _judge_name as judge_name
@@ -578,100 +577,6 @@ def _with_evidence(
     """
     evidence = [event_id] if event_id else []
     return [{**item, "evidence": evidence} for item in items]
-
-
-def split_by_subordination(
-    items: list[dict],
-    *,
-    start_kind_key: str = "head_kind",
-    start_key_key: str = "head_key",
-    end_kind_key: str = "tail_kind",
-    end_key_key: str = "tail_key",
-    value_key: str = SUBORDINATION_PROP,
-) -> tuple[list[dict], list[dict]]:
-    """按 `core.subordination.check_edge()` 校验从属值，把非法的边剔出去。
-
-    ## 为什么不抛异常
-
-    图是增强项（ADR D2）：一条边的从属值越界，不该让整次图写入失败，
-    更不该把主流程带崩。所以这里**只返回** `(kept, skipped)`，
-    由调用方打一行告警。
-
-    ## 为什么非法时**整条边**都不写
-
-    只丢掉数值、照样把边写进去，读侧就再也分不清「平级（0）」和
-    「未知（没有这个属性）」—— 而这两者对层级查询的含义完全相反。
-    写进一个不合法/未定义的从属值更糟：它是**假的断言**。
-    所以宁可不写这条边（边本身还会被下一次抽取补回来）。
-
-    ## 反向检查
-
-    同一批里 `A→B` 与 `B→A` 都给了正值的**人人/物物/事事**关系是
-    矛盾数据（「互为上级」），两条都不写。允许双向不同的组合
-    （事人/物事，见 `core.subordination.ASYMMETRIC`）照常保留 ——
-    用户的原话就是 `A -0.8-> B -0.2-> A`。
-
-    Note:
-        跨批次的反向矛盾这里看不到（第二次写入时第一次已经在图上了），
-        那属于读侧/离线核对的范围。这里只保证「同一批数据不自相矛盾」。
-
-    Args:
-        items: 待写边，每项至少带两端 `(kind, key)`。
-        start_kind_key / start_key_key / end_kind_key / end_key_key:
-            两端类型与键在 item 里的字段名。
-        value_key: 从属值字段名，默认 `subordination`。
-
-    Returns:
-        `(kept, skipped)`。`skipped` 每项带 `head` / `tail` / `value` /
-        `reason`，可直接打印。**没有该字段的 item 原样留在 `kept` 里** ——
-        不带走从属维度的边（如 `ALIAS_OF`）不该被这条校验拦下。
-    """
-    # 先按端点建索引，才能看到「同一批里的反向边」
-    values_by_end: dict[tuple[str, str, str, str], object] = {}
-    for item in items:
-        values_by_end[_endpoint_key(
-            item, start_kind_key, start_key_key, end_kind_key, end_key_key
-        )] = item.get(value_key)
-
-    kept: list[dict] = []
-    skipped: list[dict] = []
-    for item in items:
-        raw = item.get(value_key)
-        if raw is None:
-            kept.append(item)
-            continue
-        start_kind = str(item.get(start_kind_key) or "")
-        end_kind = str(item.get(end_kind_key) or "")
-        reverse_key = (
-            end_kind, str(item.get(end_key_key) or ""),
-            start_kind, str(item.get(start_key_key) or ""),
-        )
-        own_key = _endpoint_key(
-            item, start_kind_key, start_key_key, end_kind_key, end_key_key
-        )
-        reverse_value = (
-            None if reverse_key == own_key else values_by_end.get(reverse_key)
-        )
-        try:
-            value, _sem = check_edge(
-                start_kind, end_kind, raw, reverse_value=reverse_value
-            )
-        except SubordinationError as exc:
-            skipped.append({
-                "head": item.get("head"),
-                "tail": item.get("tail"),
-                "start_kind": start_kind,
-                "end_kind": end_kind,
-                "value": raw,
-                "reason": str(exc),
-            })
-            logger.warning(
-                "从属值不合法，跳过这条边（%s -[%s]-> %s）: %s",
-                item.get("head"), start_kind, item.get("tail"), exc,
-            )
-            continue
-        kept.append({**item, value_key: value})
-    return kept, skipped
 
 
 def _endpoint_key(

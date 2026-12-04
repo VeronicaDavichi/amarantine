@@ -184,16 +184,21 @@ def test_two_hop_does_not_enter_rrf() -> None:
     assert 'channels["two_hop"]' not in src
 
 
-def test_two_hop_runs_after_union() -> None:
-    """两跳在并集之后 —— 它要用已完成的材料当种子。"""
+def test_two_hop_runs_last() -> None:
+    """两跳在最后一次合并之后 —— 它要用已完成的材料当种子。
+
+    原来断言「在并集扩展之后」，但并集扩展属于**预定义语义谓词分支**，
+    已按用户决策删除（活动域里那些边是 0 条，纯空转）。
+    现在两跳是 `_finish` 里最后的增强步骤。
+    """
     from memory.services import recall as mod
 
     # `_finish` 是嵌套函数，不能 getsource —— 取 recall 源码定位**调用处**
     src = inspect.getsource(mod.recall)
-    call_union = src.find("result = _apply_union_expansion(result)")
+    call_merge = src.find("result = _merge_expanded(result)")
     call_two = src.find("result = _apply_two_hops(result)")
-    assert call_union > 0 and call_two > 0
-    assert call_union < call_two, "两跳必须在并集之后（要用已完成的材料当种子）" 
+    assert call_merge > 0 and call_two > 0
+    assert call_merge < call_two, "两跳必须在并集之后（要用已完成的材料当种子）" 
 
 
 def test_two_hop_base_score_low() -> None:

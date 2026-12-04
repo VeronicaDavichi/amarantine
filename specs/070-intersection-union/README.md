@@ -1,17 +1,19 @@
 ---
-status: in-progress
+status: archived
 created: 2026-12-01
 priority: high
 tags:
 - graph
 - recall
 created_at: 2026-12-01T03:25:08.574603Z
-updated_at: 2026-12-01T03:25:13.731290687Z
+updated_at: 2026-12-04T01:34:26.985783848Z
 transitions:
 - status: planned
   at: 2026-12-01T03:25:13.425284902Z
 - status: in-progress
   at: 2026-12-01T03:25:13.731290687Z
+- status: archived
+  at: 2026-12-04T01:34:26.985783848Z
 ---
 # 交集查询与并集扩展：两种完全不同的边用法
 
@@ -252,3 +254,24 @@ union: {union_enabled: true, union_anchors: 5, union_targets: 3,
 - 交集的真实价值场景（主召回漏掉的关系型查询）没有 golden set 验证
 - 只测了单跳；多跳（>2）会衰减到无意义，未实现
 - T8 用户文档没写，配置注释已覆盖语义
+
+## ⛔ 已废弃（2026-12-04）
+
+本 spec 描述的**预定义语义谓词分支**已整体删除。原因：
+
+- 活动域 `qq-10000000001-v2` 实测：`OWNS` / `MAINTAINS` / `DEPENDS_ON` /
+  `COLLABORATES_WITH` 四条边 **全部是 0 条**（全库仅旧域 `qq-10000000001`
+  有 79 条，未被使用）
+- 因此本 spec 的 4 个消费方（交集 / 并集扩展 / 层级 / 语义扩展）全部**空转**：
+  代码在、查询在，但永远返回空，且不报错
+
+替代方向（用户决策）：**用事做桥接**，不预计算实体间关系。
+
+```
+(A)-[INVOLVES]->(Event)-[INVOLVES]->(B)
+```
+
+「A 和 B 有什么关系」= 他们共同参与了多少件事、哪几件。
+好处：每件事天然带主宾，不受固定谓词表限制，每次都有原文依据。
+
+删除清单见 `specs/080-alias-from-reply` 与本次提交说明。

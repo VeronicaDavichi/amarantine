@@ -67,24 +67,3 @@ def test_whoami_handler_unconfigured(monkeypatch) -> None:
 
     text = mcp_stdio.HANDLERS["memory_whoami"](_S(), {})["content"][0]["text"]
     assert "SELF_QQ" in text, "没配时要明确告诉模型，不能编"
-
-
-@pytest.mark.parametrize("pron", ["我", "自己", "本人"])
-def test_self_pronouns_in_alias_map(monkeypatch, pron: str) -> None:
-    """第一人称代词要能归到本人（否则摘要里的「我」永远认不出）。"""
-    import importlib.util
-    import pathlib
-
-    path = HARNESS / "build_relations.py"
-    spec = importlib.util.spec_from_file_location("br", path)
-    br = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(br)
-
-    monkeypatch.setattr(
-        "memory.services.self_identity.resolve_self",
-        lambda s, namespace=None: {"uid": "u_me", "canonical": "张三",
-                                   "names": ["小张"], "nicknames": ["张三"]},
-    )
-    got = br._self_alias_map(object())
-    assert got.get(pron) == "acct_u_me"
-    assert got.get("小张") == "acct_u_me"

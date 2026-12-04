@@ -278,82 +278,6 @@ def recall(
         result.trace["abbr_expanded"] = list(_expansions)
         return result
 
-    def _apply_intersection(result: RecallResult) -> RecallResult:
-        """交集查询：补充「同时涉及一对有关系的实体」的卡（spec 070）。
-
-        ## 用户的口径
-
-        > 在交集查询的时候，它查询顺序是 0 就是一个 0.8 强度的关系
-
-        排序键是**边强度** —— 所以本函数按 `confidence × base_weight`
-        给分，取 max 并入主结果。
-
-        ## 为什么不进 RRF
-
-        实测：进 RRF 会「新增 0、挤掉 41」（净 -41）。原因与 spec 069 C
-        相同 —— 交集候选本来就可能被别的通道找到，再投一票就是
-        **重复投票**，把原本正确的排名挤掉。
-
-        取 max 合并不提高已有卡的分，只**补进来原本没有的卡**。
-        """
-        if not bool(getattr(settings, "INTERSECTION_ENABLED", True)):
-            return result
-        mats = result.materials or []
-        if not mats:
-            return result
-        try:
-            from memory.core.graph_ops import find_intersections, merge_by_max
-
-            # 输入用 **query 实体**：交集本身就是「query 提到的两个东西
-            # 之间有什么关系」，用命中卡的实体反而绕远。
-            _names = list(persons) + list(entities)
-            if len(_names) < 2:
-                result.trace["intersection"] = {
-                    "intersection_enabled": True,
-                    "intersection_entities": len(_names),
-                    "intersection_note": "少于 2 个实体，谈不上交集",
-                }
-                return result
-            got = find_intersections(
-                _names, namespace, settings=settings,
-                min_confidence=float(getattr(
-                    settings, "INTERSECTION_MIN_CONFIDENCE", 0.0)),
-                limit=int(getattr(settings, "INTERSECTION_LIMIT", 50)),
-            )
-            if not got.ok or not got.hits:
-                result.trace["intersection"] = {
-                    "intersection_enabled": True,
-                    "intersection_hits": 0,
-                    "intersection_error": got.error,
-                }
-                return result
-            base_w = float(getattr(
-                settings, "INTERSECTION_BASE_WEIGHT", 0.6))
-            extra = [
-                {"event_id": h.event_id,
-                 "score": h.confidence * base_w,
-                 "intersection_confidence": h.confidence}
-                for h in got.hits
-            ]
-            old_ids = {m.get("event_id") for m in mats}
-            merged = merge_by_max(mats, extra)
-            result.materials = merged[: settings.RECALL_TOP_K_MAX]
-            new_ids = {m.get("event_id") for m in result.materials}
-            result.trace["intersection"] = {
-                "intersection_enabled": True,
-                "intersection_entities": len(_names),
-                "intersection_hits": len(got.hits),
-                "intersection_added": len(new_ids - old_ids),
-                "intersection_before": len(mats),
-                "intersection_after": len(result.materials),
-                "intersection_top_conf": round(got.hits[0].confidence, 3),
-            }
-        except Exception as exc:  # noqa: BLE001 - 增强项
-            logger.warning("交集查询失败（忽略）: %s", exc)
-            result.trace["intersection"] = {
-                "intersection_error": f"{type(exc).__name__}"}
-        return result
-
     def _apply_two_hops(result: RecallResult) -> RecallResult:
         """两跳图扩展（spec 072）：从命中卡再扩一层，只用「有连接」这个事实。
 
@@ -433,125 +357,6 @@ def recall(
                 "two_hop_error": f"{type(exc).__name__}"}
         return result
 
-    def _apply_union_expansion(result: RecallResult) -> RecallResult:
-        """并集扩展：从**已命中的卡**出发，顺语义边摸到相关实体，再搜一轮。
-
-        ## 用户的口径
-
-        > 先找到一个类似 0.4 的，然后找到有一个 0.8 的边，
-        > 拉出来一个 0.8 相似度的内容，那么这个 0.8 相似度的状态就视为 0.64
-
-        即：`新分 = 目标相似度 × 边强度`。
-
-        ## 为什么锚点必须是「已命中的卡」
-
-        spec 069 C 从 **query 实体**直接扩，扩出来的东西与 query 无必然联系
-        → 变成噪声（实测新增 3、挤掉 20）。本版从「已证明与 query 相关的内容」
-        出发，扩展才有相关性传导。
-
-        ## 为什么取 max 合并、不进 RRF
-
-        同一张卡若既是原始命中、又被扩展摸到，它的相关性**上限**是两者较大者。
-        相加/重复投票会让它虚高 —— 那是 069 C 稀释排名的机制。
-        """
-        if not bool(getattr(settings, "UNION_EXPANSION_ENABLED", True)):
-            return result
-        mats = result.materials or []
-        if not mats:
-            return result
-        try:
-            from memory.core.graph_ops import (
-                merge_by_max,
-                propagate_score,
-                union_expand,
-            )
-
-            # 1) 取 top-K 命中卡的**实体**做锚点
-            top_k = int(getattr(settings, "UNION_EXPANSION_ANCHORS", 5))
-            anchor_ids = [str(m.get("event_id")) for m in mats[:top_k]
-                          if m.get("event_id")]
-            if not anchor_ids:
-                return result
-            ents: list[str] = []
-            try:
-                ents = active_store.entity_names_of(
-                    namespace, anchor_ids)
-            except AttributeError:
-                # store 不支持批量取实体名（测试里的 fake）→ 跳过扩展
-                return result
-            except Exception as exc:  # noqa: BLE001
-                logger.debug("并集：取实体名失败: %s", exc)
-                return result
-            if not ents:
-                return result
-
-            # 2) 顺边走一步
-            uni = union_expand(
-                ents, namespace, settings=settings,
-                min_confidence=float(getattr(
-                    settings, "UNION_EXPANSION_MIN_CONFIDENCE", 0.6)),
-                limit=int(getattr(settings, "UNION_EXPANSION_LIMIT", 20)),
-            )
-            if not uni.ok or not uni.edges:
-                result.trace["union"] = {
-                    "union_enabled": True, "union_targets": 0,
-                    "union_error": uni.error,
-                }
-                return result
-            picks = uni.edges[: int(getattr(
-                settings, "UNION_EXPANSION_MAX", 3))]
-
-            # 3) 对目标实体做向量搜索，分数 × 边强度
-            try:
-                vecs = embed_texts([e.target for e in picks], settings)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("并集：编码失败（本路跳过）: %s", exc)
-                return result
-            extra: list[dict[str, Any]] = []
-            for edge, vec in zip(picks, vecs):
-                try:
-                    hits = active_store.search_near_vector(
-                        vec, namespace,
-                        limit=int(getattr(
-                            settings, "UNION_EXPANSION_HITS", 20)),
-                        date_from=date_from, timeout_s=_vec_timeout)
-                except Exception as exc:  # noqa: BLE001
-                    logger.debug("并集：搜 %s 失败: %s", edge.target, exc)
-                    continue
-                for h in hits:
-                    eid = str(h.get("event_id") or "")
-                    if not eid:
-                        continue
-                    extra.append({
-                        "event_id": eid,
-                        "score": propagate_score(
-                            h.get("score") or 0.0, edge.confidence),
-                    })
-
-            # 4) 取 max 合并
-            before = len(result.materials)
-            merged = merge_by_max(result.materials, extra)
-            result.materials = merged[: settings.RECALL_TOP_K_MAX]
-            new_ids = {m.get("event_id") for m in result.materials}
-            old_ids = {m.get("event_id") for m in mats}
-            result.trace["union"] = {
-                "union_enabled": True,
-                "union_anchors": len(anchor_ids),
-                "union_targets": len(picks),
-                "union_candidates": len(extra),
-                "union_added": len(new_ids - old_ids),
-                "union_before": before,
-                "union_after": len(result.materials),
-                "union_edges": [
-                    {"target": e.target, "confidence": round(e.confidence, 3),
-                     "predicate": e.predicate} for e in picks
-                ],
-            }
-        except Exception as exc:  # noqa: BLE001 - 增强项不能拖垮召回
-            logger.warning("并集扩展失败（忽略）: %s", exc)
-            result.trace["union"] = {"union_error": f"{type(exc).__name__}"}
-        return result
-
     def _finish(result: RecallResult) -> RecallResult:
         """填耗时并落 trace —— 四个 return 路径全部经过这里。
 
@@ -560,10 +365,6 @@ def recall(
         `elapsed_ms` 就永远是 0，而 0 看起来像「很快」而不是「没测」。
         """
         result = _merge_expanded(result)
-        # spec 070：并集扩展在**所有通道与融合之后**、计时之前。
-        # 它依赖主结果（要从命中的卡里拿实体做锚点），不能并行。
-        result = _apply_intersection(result)
-        result = _apply_union_expansion(result)
         # spec 072：两跳扩展放在最后 —— 它要用**已完成**的材料当种子。
         result = _apply_two_hops(result)
         result.elapsed_ms = (time.monotonic() - t0) * 1000
@@ -573,7 +374,7 @@ def recall(
     # spec 071 修：`persons` / `entities` 必须在**所有** return 路径之前定义。
     #
     # 它们原本在「并行扇出」那段才赋值，但列表模式（spec 064）在更早处
-    # return → `_finish` → `_apply_intersection` 访问它们 → UnboundLocalError。
+    # return → `_finish` 访问它们 → UnboundLocalError。
     # 异常被 `except` 吞掉，只留一条 warning —— 差点没发现。
     persons: list[str] = []
     entities: list[str] = []
@@ -808,126 +609,6 @@ def recall(
                 return []
             return got.event_ids
 
-        def run_hierarchy():
-            """层级查询（spec 071）：按 `subordination` 走边。
-
-            - `down`：找下级/组成人员/子项 —— 顺正方向走
-            - `up`：找上级/所有者/父项 —— 顺反方向走
-
-            只在 query 有层级触发词时被注册（`_hier_dir` 非空）。
-            """
-            from memory.core.hierarchy import find_hierarchy
-
-            _names = list(persons) + list(entities)
-            if not _names or not _hier_dir:
-                return []
-            got = find_hierarchy(
-                _names, namespace, direction=_hier_dir,
-                settings=settings,
-                min_subordination=float(getattr(
-                    settings, "HIERARCHY_MIN_SUBORDINATION", 0.3)),
-                limit=int(getattr(settings, "HIERARCHY_LIMIT", 30)),
-            )
-            if not got.ok:
-                return []
-            return got.event_ids
-
-        def run_intersection():
-            """交集查询（spec 070）：找同时涉及一对有关系的实体的卡。
-
-            ## 与 semantic 通道的区别
-
-            - `semantic`（069，已默认关）：从 query 实体**并集**扩展所有邻居
-              → 引入与 query 无关的卡 → 噪声
-            - `intersection`（本函数）：要求卡**同时**涉及两端，
-              排序按**边强度**（用户：「权重本身按照自身数据出」）
-
-            ## 为什么需要 2 个以上实体
-
-            「交集」至少要两个实体。一个实体谈不上交集 —— 这是设计边界，
-            不是失败，返回空即可。
-            """
-            from memory.core.graph_ops import find_intersections
-
-            _names = list(persons) + list(entities)
-            if len(_names) < 2:
-                return []
-            got = find_intersections(
-                _names, namespace, settings=settings,
-                min_confidence=float(getattr(
-                    settings, "INTERSECTION_MIN_CONFIDENCE", 0.0)),
-                limit=int(getattr(settings, "INTERSECTION_LIMIT", 50)),
-            )
-            if not got.ok:
-                return []
-            # 已经是按边强度降序的，直接给 id
-            return got.event_ids
-
-        def run_semantic():
-            """语义边扩展 → 相关实体 → 再向量搜索 → 分数乘强度（spec 069 C）。
-
-            ## 用户的原始要求
-
-            > 语义边带出来的信息要再进向量库搜索，其向量值需要乘语义边强度，
-            > 语义边强度很低的直接就别乘了，反正也 hit 不到它
-
-            ## 实现要点
-
-            - `min_confidence` 以下的边**直接跳过**，不发起向量搜索（省延迟）
-            - 最多扩 `max_expand` 个实体（每个都要一次向量搜索）
-            - 分数 **乘** confidence（弱边的结果自然排后）
-            - 失败返回空列表 —— 增强项不能拖垮主流程
-            """
-            from memory.core.semantic_expand import expand_semantic_neighbors
-
-            _seeds = list(persons) + list(entities)
-            if not _seeds:
-                return []
-            exp = expand_semantic_neighbors(
-                _seeds, namespace, settings=settings,
-                min_confidence=float(getattr(
-                    settings, "SEMANTIC_EXPAND_MIN_CONFIDENCE", 0.6)),
-                limit=int(getattr(settings, "SEMANTIC_EXPAND_LIMIT", 20)),
-            )
-            if not exp.ok or not exp.entities:
-                return []
-            picks = exp.entities[: int(getattr(
-                settings, "SEMANTIC_EXPAND_MAX", 3))]
-            # 批量编码：一次请求给多个实体名，比逐个 encode 快得多
-            try:
-                vecs = embed_texts([e.name for e in picks], settings)
-            except Exception as exc:  # noqa: BLE001 - 增强项
-                # 用 warning 不用 debug：这条通道静默失效过一次
-                # （embed_texts 没导入 → NameError 被吞 → 永远返回空却没人发现）
-                logger.warning("语义扩展编码失败（本路返回空）: %s", exc)
-                return []
-            best: dict[str, float] = {}
-            for ent, vec in zip(picks, vecs):
-                try:
-                    hits = active_store.search_near_vector(
-                        vec, namespace,
-                        limit=int(getattr(
-                            settings, "SEMANTIC_EXPAND_HITS", 30)),
-                        date_from=date_from,
-                        timeout_s=_vec_timeout,
-                    )
-                except Exception as exc:  # noqa: BLE001 - 单实失败跳过
-                    logger.debug("语义扩展搜索失败 %s: %s", ent.name, exc)
-                    continue
-                for h in hits:
-                    eid = str(h.get("event_id") or "")
-                    if not eid:
-                        continue
-                    try:
-                        sc = float(h.get("score") or 0.0) * ent.confidence
-                    except (TypeError, ValueError):
-                        continue
-                    if sc > best.get(eid, 0.0):
-                        best[eid] = sc
-            # 按分数降序，返回 event_id 列表（与其它通道同形）
-            return [eid for eid, _ in sorted(
-                best.items(), key=lambda kv: (-kv[1], kv[0]))]
-    
         def run_vector():
             return active_store.search_near_vector(
                 query_vec,
@@ -995,20 +676,6 @@ def recall(
             except Exception as exc:  # noqa: BLE001 - 增强项
                 logger.debug("溯源意图识别失败（忽略）: %s", exc)
 
-        # spec 071：层级意图识别。没有触发词就**不建 future** ——
-        # 无条件扩展会变成噪声源（069 C 的教训）。
-        _hier_dir = ""
-        if bool(getattr(settings, "HIERARCHY_ENABLED", True)):
-            try:
-                from memory.core.hierarchy import detect_direction
-
-                _det = detect_direction(
-                    query, known_names=list(persons) + list(entities))
-                if _det is not None:
-                    _hier_dir = _det.direction
-            except Exception as exc:  # noqa: BLE001 - 增强项
-                logger.debug("层级意图识别失败（忽略）: %s", exc)
-
         # spec 074：**只查图**的意图（用户：「理论上应该只查图」）。
         #
         # `activity`（某人最近在忙什么）的答案是「这个人参与的事件，
@@ -1049,14 +716,7 @@ def recall(
         # 实测 materials=0。graph 通道恰恰是图的主路，graph-only 模式下必须跑。
         _skip_graph_channel = _prov_intent in _GRAPH_ONLY
 
-        semantic_on = bool(getattr(settings, "SEMANTIC_EXPAND_ENABLED", False))
-        # spec 070：交集查询默认**开** —— 它要求「同时涉及两端」，
-        # 天然带约束，不会像 069 的并集那样噪。
-        intersection_on = bool(getattr(
-            settings, "INTERSECTION_ENABLED", True))
         workers = (3 + (1 if raw_text_on and not _graph_only else 0)
-                   + (1 if semantic_on else 0)
-                   + (1 if _hier_dir else 0)
                    + (1 if _prov_intent else 0))
         pool = ThreadPoolExecutor(max_workers=workers)
         try:
@@ -1082,21 +742,13 @@ def recall(
                 futures["raw_text"] = pool.submit(
                     _timed("raw_text", run_raw_text)
                 )
-            if semantic_on:
-                futures["semantic"] = pool.submit(
-                    _timed("semantic", run_semantic)
-                )
             # spec 070 修正：交集**不进 RRF**（实测进 RRF 会挤掉 41 条、
             # 新增 0 条 —— 与 069 C 同一个毛病：重复投票稀释排名）。
-            # 它改为在 `_finish` 里做「候选补充」，见 `_apply_intersection`。
+            # 它曾在 `_finish` 里做「候选补充」；预定义语义谓词分支已删除（spec 080 附带清理）。
 
             # spec 071：层级通道。**可以**进 RRF —— 它返回的是
             # 「只涉及锚点、不涉及另一端」的卡，别的通道找不到，
             # 不构成重复投票。
-            if _hier_dir:
-                futures["hierarchy"] = pool.submit(
-                    _timed("hierarchy", run_hierarchy)
-                )
             # spec 071：溯源通道。只在识别到溯源意图时注册 ——
             # 无条件跑会变成噪声源（069 C 的教训）。
             if _prov_intent:
@@ -1178,7 +830,7 @@ def recall(
         # spec 069 C：语义边扩展通道。
         #
         # 它返回的是**已经排好序的 event_id 列表**（分数已乘过边强度），
-        # 所以这里不做额外闸门 —— 阈值在 `run_semantic` 里按 confidence 做过了。
+        # 所以这里不做额外闸门。
         #
         # ⚠️ 这一路**必须显式写进 channels**：channels 是逐通道手工拼的，
         # 只注册 future 不组装的话，通道跑了（channel_ms 有数）却不出现在
@@ -1186,25 +838,6 @@ def recall(
         sem_hits = channel_results.get("semantic") or []
         if sem_hits:
             channels["semantic"] = list(sem_hits)
-        semantic_trace: dict[str, Any] = {
-            "semantic_enabled": semantic_on,
-            "semantic_hits": len(sem_hits),
-        }
-
-        # spec 070 修正：交集不再是通道（见 `_apply_intersection`）。
-        intersection_trace: dict[str, Any] = {
-            "intersection_enabled": intersection_on,
-        }
-
-        # spec 071：层级通道。按从属方向走，返回「只有锚点」的卡。
-        hier_ids = channel_results.get("hierarchy") or []
-        if hier_ids:
-            channels["hierarchy"] = list(hier_ids)
-        hierarchy_trace: dict[str, Any] = {
-            "hierarchy_direction": _hier_dir or None,
-            "hierarchy_hits": len(hier_ids),
-        }
-
         # spec 071：溯源通道（谁参与/谁受伤/谁做的）
         prov_ids = channel_results.get("provenance") or []
         if prov_ids:
@@ -1714,11 +1347,8 @@ def recall(
                     # spec 062：屏蔽过滤的可解释性 —— 过滤了多少名字/多少卡
                     **block_trace,
                     # spec 069 C：语义扩展通道的可解释性
-                    **semantic_trace,
                     # spec 070：交集通道的可解释性
-                    **intersection_trace,
                     # spec 071：层级通道的可解释性
-                    **hierarchy_trace,
                     # spec 071：溯源通道的可解释性
                     **provenance_trace,
                     # spec 059：倒排精排有没有真的起作用 —— 看 inverted_covered

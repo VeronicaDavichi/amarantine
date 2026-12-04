@@ -2478,48 +2478,73 @@ curl -s -X POST -H "Authorization: Bearer $ADMIN_TOKEN" \
 > 没有稳定相关性（实测 14 组：应合并最低 0.4806 < 不该合并最高 0.8801，
 > 区间完全重叠）。所以只做「可疑就留痕」，最终由人拍板。
 
-## 关系层：谁负责什么
+## 关系层：已删除，改用事件桥接
 
-四类谓词从**事件卡摘要**里抽，`label=probable`（模型判定）、`source=llm`：
+> **2026-12-04 删除。** 原来这里教的是跑 `harness/build_relations.py`
+> 从摘要里抽 `OWNS` / `MAINTAINS` / `COLLABORATES_WITH` / `DEPENDS_ON`
+> 四类谓词建边。那套已整体移除。
 
-| 谓词 | 含义 | 触发强度 |
-|---|---|---|
-| `OWNS` | 拥有 / 负责 / 建设 | 4 |
-| `MAINTAINS` | 长期维护 / 部署 / 对接 | 3 |
-| `COLLABORATES_WITH` | 一起做事 / 协作 | 2 |
-| `DEPENDS_ON` | 依赖 | 1 |
+### 为什么删
 
-**重建（派生数据，可随时重跑）**
+活动域 `qq-10000000001-v2` 实测这四条边**全是 0 条**：
 
-```bash
-bash harness/wake.sh                      # 先唤醒容器
-cd back_end
-.venv-linux/bin/python3 ../harness/build_relations.py \
-    --namespace qq-10000000001 --statements --use-llm --apply
+```
+OWNS                 0
+MAINTAINS            0
+DEPENDS_ON           0
+COLLABORATES_WITH    0
 ```
 
-默认只处理**含关系词**的卡（约 257/2546），全扫加 `--all-cards`。
-实测 2546 张卡全量约 25 分钟、产出 47 条边。
+于是依赖它们的四个功能全部**空转** —— 代码在、查询在，但永远返回空
+且不报错：交集查询、并集扩展、层级查询、语义边扩展。
 
-**查询**
+根因是「预计算实体间关系」这条路本身不成立：
+`(人, 谓词, 目标)` 要出现 ≥3 次才建边，而群里真实的关系表达
+大多只出现一次；四个固定谓词也装不下真实关系的种类。
 
-```cypher
-MATCH (p:Person {namespace:'qq-10000000001', name:'kk'})-[r]->(t)
-RETURN type(r) AS 谓词, t.name AS 对象
+### 现在怎么答「A 和 B 什么关系」
+
+**用事做桥接**，不预计算：
+
+```
+(A)-[INVOLVES]->(Event)-[INVOLVES]->(B)
 ```
 
-**两端节点怎么落**
+「A 和 B 有什么关系」= 他们**共同参与了多少件事、哪几件**。实测：
 
-| 名字能解析到 | 写成 | 说明 |
+```
+Veronica ↔ Davichi     共同 300 件事
+海嗣（考驾照/减肥中） ↔ 海嗣   共同 25 件
+爱丽 ↔ 希雅狗          共同 18 件
+```
+
+人 ↔ 物同理（靠 `MENTIONS`）。查询时按 `count(DISTINCT e)` 排序，
+`collect(e.summary)[0..3]` 给出依据原话。
+
+好处：
+- 每件事天然带一次参与，不需要「出现 ≥3 次」的门槛
+- 不受固定谓词表限制，关系内容就是事件摘要本身
+- 每次推导都有原文依据，不用额外维护 evidence / confidence
+
+### `memory_whoami` 现在返回什么
+
+身份部分不变（姓名/群名片/uid）。**关系部分会显示为空**，
+因为 `OWNS` 这类边不再产生：
+
+```
+你是 Veronica Davichi（QQ 10000000001，uid u_7zrO…）。
+你在这个域里有 19 个群名片，例如：海嗣、苏苏大可爱、…
+（没有以你为起点的关系：预定义关系分支已移除，改按事件桥接推导）
+```
+
+### 还在的图能力
+
+| 层 | 边类型 | 用途 |
 |---|---|---|
-| 已有 `Person` | `Person` | 走 `name` |
-| 已有 `Entity` | `Entity` | 主题/物件 |
-| 只有 `Alias` + `Account` | 补建账号锚定 `Person`（`key='acct_'+uid`） | spec 045：键不随名字变 |
-| 完全没有 | 补建 `Entity`（`key='ent_'+name`） | 可追溯 `source='relation_stmt'` |
-
-**噪声过滤**：媒体占位（`图片/信息/消息/内容…`）不做尾值，
-动作词（`训练/部署/发布…`）不做主语。但**动作词做尾值是允许的**
-（「部署」指那次部署）——见 spec 039 的语义定义。
+| 事件参与 | `INVOLVES`（主格/宾格）、`MENTIONS` | 「谁参与了什么」——召回主路 |
+| 事件间 | `RELATED` | 子项包含（who/when 真子集）|
+| 延伸属性 | `EXTENDS` + `Satellite` | 「谁的母亲/拥有什么」等单向属性 |
+| 别名 | `ALIAS_OF` | 别名词典 |
 
 ## 增量更新：把已导的群追到最新
 
