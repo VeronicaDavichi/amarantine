@@ -55,14 +55,18 @@ curl -s http://127.0.0.1:8765/health | python3 -m json.tool
 
 | 指标 | 值 | 说明 |
 |---|---|---|
-| 单测 | 1613 passed | `uv run pytest -q` |
-| 召回 hit@5 | 0.50（60 样本） | 用**原文片段**当 query，不是拿摘要反向搜 |
-| 召回延迟 P95 | 299 ms | 同一批样本 |
-| 关系 precision | 0.95（19 条核对） | 机器边由人逐条判对错 |
-| 关系 recall | 0.67（24 题） | 「这句该有几条」由人答 |
+| 单测 | 2374 passed | `uv run pytest -q`（本地）；无外部服务时 28 条集成测试自动 skip |
+| 召回 hit@5 | **0.983**（60 样本） | 句子级原话检索（`need_detail=True`）：用**原文片段**当 query，不是拿摘要反向搜；2026-12-01 实测（spec 071）|
+| 召回 hit@1 / MRR | 0.867 / 0.912 | 同一批 60 条样本（spec 071）|
+| 召回延迟 | P50 212 ms / P95 580 ms | 60 样本（spec 057–058 两次实测；之后未重测）|
 
-召回质量目前是**最真实的短板**：hit@5 只有一半。语料越多噪声越多，
-所以下一步优先提质量而不是继续灌数据。
+> 注：「召回 hit@5 = 0.983」是**找原文**口径（`need_detail=True`，跑向量/BM25/原文通道）。
+> 生产默认 `need_detail=False` 只查图，日常聊天/关系类查询走这条路。
+>
+> 旧版关系层的 precision 0.95 / recall 0.67 对应已删除的语义关系分支，不再适用。
+
+句子级原话检索已从旧值 0.50 提升到 0.983；主题型查询（precision 0.724 / recall 0.818）
+和模糊型查询仍弱得多（spec 063，模糊型已由列表模式与空壳提示兜底）。
 
 ### 核心设计
 
@@ -81,9 +85,9 @@ curl -s http://127.0.0.1:8765/health | python3 -m json.tool
 |---|---|
 | [冷启动](docs/quickstart.md) | clone → 起服务 → 第一次 remember/recall |
 | [降级行为](docs/degradation.md) | LLM / 向量库 / 图库挂掉时会发生什么 |
-| [配置项参考](docs/config-reference.md) | 86 项配置（自动生成，含默认值与源码注释） |
+| [配置项参考](docs/config-reference.md) | 133 项配置（自动生成，含默认值与源码注释） |
 | [用户手册](docs/user-manual.md) | 导入、召回、复核、遗忘、关系层、实体抑制 |
-| [设计规格](specs/) | 49 个 spec：每个决策与踩过的坑 |
+| [设计规格](specs/) | 82 个 spec：每个决策与踩过的坑 |
 
 ### 质量与验收
 
@@ -92,7 +96,8 @@ bash harness/verify_all.sh --static     # 单测 + spec 骨架 + 文档一致 + 
 bash harness/verify_all.sh              # 再加真库验收（需容器与 LLM 网关）
 ```
 
-CI（`.github/workflows/ci.yml`）跑 `--static` 那一半。
+CI（`.github/workflows/ci.yml`）跑单测 + 离线门禁 + spec/文档检查 + 脱敏扫描；
+本地等价命令：`bash harness/ci-local.sh`。
 
 ### 外部依赖
 
@@ -101,7 +106,7 @@ CI（`.github/workflows/ci.yml`）跑 `--static` 那一半。
 | LLM 网关（OpenAI 兼容 / Anthropic Messages） | 事件切分、标签复核、关系抽取 | **必需**（不可用时降级成原文卡） |
 | Weaviate | 卡片与向量（事实源） | 必需 |
 | Neo4j | 派生图 | 必需（可重建） |
-| embedding / rerank | bge-m3 / bge-reranker | 必需 / 可选（挂了只降排序质量） |
+| embedding / rerank | bge-m3 / bge-reranker | embedding 必需；rerank 可选且默认关闭（CPU 上超时，改用倒排精排） |
 | [nbnhhsh](https://github.com/itorr/nbnhhsh) | 拼音缩写猜全称（`lysk → 恋与深空`） | 可选，默认关 |
 
 ### 已知限制
@@ -110,11 +115,12 @@ CI（`.github/workflows/ci.yml`）跑 `--static` 那一半。
 
 - 单机、单租户；`namespace` 是隔离粒度，**不是鉴权边界**；只有一个 `ADMIN_TOKEN`
 - 中文群聊优先；英文语料效果未验证
-- 关系层只保留陈述通道（行为通道因数据不足停用）；关系会猜错
+- 预定义语义关系边（`OWNS` / `MAINTAINS` / …）已移除；关系改用**事件桥接**
+  （按共同参与的事件）推导，`EXTENDS` 延伸属性尚未接入召回
 
 **待办**
 
-- 召回 hit@5 只有 0.50，提升质量是当前主线
+- 句子级 hit@5 已 0.983；主题型/模糊型查询与列表模式的去噪/排序仍有提升空间（spec 063 / 082）
 - 部分能力的召回率未量化（只测了 precision）
 - 数据导入按需进行，仓库不含任何语料
 
@@ -147,12 +153,15 @@ MCP client wiring.
 
 | Metric | Value |
 |---|---|
-| Unit tests | 1613 passed |
-| Recall hit@5 | 0.50 (60 samples, queries are raw quotes) |
-| Recall latency P95 | 299 ms |
-| Relation precision / recall | 0.95 / 0.67 |
+| Unit tests | 2374 passed (local; 28 integration tests auto-skip without external services) |
+| Recall hit@5 | **0.983** (60 samples, sentence-level raw-quote lookup via `need_detail=True`; 2026-12-01, spec 071) |
+| Recall hit@1 / MRR | 0.867 / 0.912 (same 60 samples) |
+| Recall latency | P50 212 ms / P95 580 ms (60 samples, earlier snapshots) |
 
-Recall quality is the honest weak spot right now.
+`need_detail=True` is the raw-quote lookup path; the default `need_detail=False` is graph-only.
+Sentence-level lookup is now at 0.983; topic queries (precision 0.724 / recall 0.818) and vague
+queries are still weaker (spec 063). The older relation precision/recall numbers belonged to the
+removed semantic-relation branch and no longer apply.
 
 ### Docs
 
